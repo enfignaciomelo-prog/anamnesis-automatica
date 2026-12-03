@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="es-CL">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Simulador de ficha clínica (datos ficticios)</title>
+    <link rel="stylesheet" href="simulador.css" />
+  </head>
+  <body>
+    <p class="aviso" role="note">
+      Simulador de ficha clínica para probar el conector. Datos ficticios. No es Rayen ni se conecta a ningún sistema clínico.
+    </p>
+
+    <header class="cabecera">
+      <div class="paciente" aria-label="Paciente">
+        <span class="etq">Paciente</span>
+        <strong data-campo="paciente-nombre">DEMO Rosa Ficticia Pérez</strong>
+        <span class="etq">RUT</span>
+        <strong data-campo="paciente-rut">11.111.111-1</strong>
+      </div>
+      <div class="atencion">
+        <span class="etq">Atención N.º</span>
+        <strong data-campo="atencion-id">DEMO-000123</strong>
+        <span class="etq">Formulario</span>
+        <strong data-campo="formulario-tipo">Anamnesis</strong>
+      </div>
+    </header>
+
+    <main>
+      <form id="ficha" data-estructura="anamnesis-v1" autocomplete="off" novalidate>
+        <fieldset>
+          <legend>Consulta</legend>
+          <label for="f-motivo">Motivo de consulta</label>
+          <textarea id="f-motivo" name="motivo_consulta" rows="2"></textarea>
+          <label for="f-enfermedad">Anamnesis próxima</label>
+          <textarea id="f-enfermedad" name="anamnesis_proxima" rows="3"></textarea>
+        </fieldset>
+        <fieldset>
+          <legend>Anamnesis remota</legend>
+          <label for="f-morbidos">Antecedentes mórbidos</label>
+          <textarea id="f-morbidos" name="ant_morbidos" rows="2"></textarea>
+          <label for="f-quirurgicos">Antecedentes quirúrgicos <small>(máx. 200 caracteres)</small></label>
+          <textarea id="f-quirurgicos" name="ant_quirurgicos" rows="2" data-max="200"></textarea>
+          <label for="f-medicamentos">Fármacos en uso</label>
+          <textarea id="f-medicamentos" name="farmacos" rows="2">DEMO: Paracetamol 500 mg SOS (registro anterior)</textarea>
+          <label for="f-alergias">Alergias</label>
+          <textarea id="f-alergias" name="alergias" rows="1"></textarea>
+          <label for="f-familiares">Antecedentes familiares</label>
+          <textarea id="f-familiares" name="ant_familiares" rows="2"></textarea>
+          <label for="f-habitos">Hábitos (tabaco, alcohol, actividad física)</label>
+          <textarea id="f-habitos" name="habitos" rows="2"></textarea>
+        </fieldset>
+        <p id="error" class="error" role="alert" hidden></p>
+        <div class="pie">
+          <span data-campo="autoguardado" data-guardado="" aria-live="polite">Sin cambios</span>
+          <span class="botones">
+            <button type="button" id="btn-guardar">Guardar</button>
+            <button type="button" id="btn-firmar">Firmar y cerrar atención</button>
+          </span>
+        </div>
+        <p class="contador">Veces que se presionó Guardar: <b id="n-guardar">0</b>. Firmar: <b id="n-firmar">0</b>.</p>
+      </form>
+    </main>
+
+    <aside class="pruebas" aria-labelledby="pruebas-t">
+      <h2 id="pruebas-t">Herramientas de prueba</h2>
+      <p>Simulan situaciones en las que el conector debe detenerse.</p>
+      <button type="button" id="t-paciente">Cambiar a otro paciente</button>
+      <button type="button" id="t-formulario">Cambiar a formulario «Control crónico»</button>
+      <button type="button" id="t-estructura">Cambiar la estructura del formulario</button>
+      <label><input type="checkbox" id="t-autoguardado" checked /> Guardado automático activo</label>
+      <button type="button" id="t-reiniciar">Reiniciar simulador</button>
+    </aside>
+    <script src="simulador.js"></script>
+  </body>
+</html>
