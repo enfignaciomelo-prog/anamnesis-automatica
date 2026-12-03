@@ -60,6 +60,20 @@ def send_from_app(page, title_hint="Entrevista demo"):
     expect(page.get_by_text("Lista en la extensión", exact=False)).to_be_visible(timeout=5000)
 
 
+def confirmar_y_completar(panel, ficha, antes=None):
+    """En el uso real la ficha es la pestaña visible y el panel va al costado.
+    Al activar la ficha el panel vuelve a revisarla y pide confirmar de nuevo."""
+    ficha.bring_to_front()
+    panel.wait_for_timeout(1000)
+    expect(panel.locator("#s-vista")).to_be_visible(timeout=5000)
+    if antes:
+        antes()
+    panel.evaluate(
+        "() => { const c = document.getElementById('c-paciente'); c.checked = true;"
+        " c.dispatchEvent(new Event('change')); document.getElementById('b-completar').click(); }"
+    )
+
+
 def main() -> int:
     tmp = tempfile.mkdtemp(prefix="aa-ext-")
     try:
@@ -100,9 +114,7 @@ def main() -> int:
             panel.get_by_label("Confirmo que esta anamnesis corresponde a", exact=False).check()
             expect(completar).to_be_enabled()
             panel.screenshot(path=f"{SHOTS}/61-panel-vista-previa.png", full_page=True)
-            # En el uso real la ficha es la pestaña visible y el panel va al costado.
-            ficha.bring_to_front()
-            panel.evaluate("document.getElementById('b-completar').click()")
+            confirmar_y_completar(panel, ficha)
             expect(panel.get_by_text("Listo: se completaron", exact=False)).to_be_visible(timeout=10000)
             expect(panel.get_by_text("La ficha guardó un borrador automático", exact=False)).to_be_visible(timeout=10000)
             panel.bring_to_front()
@@ -123,10 +135,7 @@ def main() -> int:
             ficha.reload()
             panel.get_by_role("button", name="Volver a revisar la ficha").first.click()
             expect(panel.get_by_text("DEMO Rosa Ficticia Pérez", exact=True)).to_be_visible(timeout=5000)
-            panel.get_by_label("Confirmo que esta anamnesis corresponde a", exact=False).check()
-            ficha.get_by_role("button", name="Cambiar a otro paciente").click()
-            ficha.bring_to_front()
-            panel.evaluate("document.getElementById('b-completar').click()")
+            confirmar_y_completar(panel, ficha, lambda: ficha.get_by_role("button", name="Cambiar a otro paciente").click())
             expect(panel.get_by_text("cambió desde la vista previa. No se escribió nada", exact=False)).to_be_visible(timeout=5000)
             assert ficha.locator("#f-motivo").input_value() == "", "no escribió tras el cambio de paciente"
             panel.bring_to_front()
@@ -136,9 +145,7 @@ def main() -> int:
             ficha.evaluate("document.getElementById('f-quirurgicos').setAttribute('data-max', '10')")
             panel.get_by_role("button", name="Volver a revisar la ficha").first.click()
             expect(panel.get_by_text("DEMO Rosa Ficticia Pérez", exact=True)).to_be_visible(timeout=5000)
-            panel.get_by_label("Confirmo que esta anamnesis corresponde a", exact=False).check()
-            ficha.bring_to_front()
-            panel.evaluate("document.getElementById('b-completar').click()")
+            confirmar_y_completar(panel, ficha)
             expect(panel.get_by_text("La ficha no aceptó el valor de «Antecedentes quirúrgicos»", exact=False)).to_be_visible(timeout=10000)
             assert ficha.locator("#f-quirurgicos").input_value() == "", "se restauró el valor anterior"
             assert ficha.locator("#f-alergias").input_value() == "", "se detuvo antes de los campos siguientes"
