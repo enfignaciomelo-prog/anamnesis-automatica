@@ -974,3 +974,10 @@ input[type="date"] {
 .ai-status.ai-descartado {
   color: #6b4a00;
 }
+
+/* ---- Conector a la ficha clínica (prototipo) ---- */
+.rayen {
+  margin-top: 1.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line, #d9dde3);
+}

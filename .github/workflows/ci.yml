@@ -56,6 +56,10 @@ jobs:
         run: npm run test:e2e:claude
         env:
           SHOTS_DIR: e2e-capturas
+      - name: Extensión de la ficha clínica con el simulador
+        run: npm run test:e2e:extension
+        env:
+          SHOTS_DIR: e2e-capturas
       - name: Guardar capturas
         if: always()
         uses: actions/upload-artifact@v4
