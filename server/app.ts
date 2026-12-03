@@ -21,6 +21,7 @@ import { exportDocx, exportPdf, exportText } from "./export/exporters";
 import { HttpError, readJson, readRaw, securityHeaders, sendJson } from "./http";
 import { type Command, InterviewService } from "./interviews";
 import { logError, logEvent, logRequest } from "./log";
+import { buildTransfer } from "./export/transfer";
 import type { FillProvider } from "./extraction/fillProvider";
 import { OfflineSyncService, parseSyncRequest } from "./offline";
 import { type InterviewFilter, MemoryStore, type Professional, type Store } from "./store";
@@ -31,6 +32,7 @@ export { DEMO_PROFESSIONALS } from "./auth/demo";
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
+  ".zip": "application/zip",
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
@@ -494,6 +496,12 @@ export function createApp(config: Config, deps: AppDeps = {}): App {
             return sendJson(res, 200, await service.markNotReported(p.id, id, parts[4]));
           if (sub === "finalize") return sendJson(res, 200, await service.finalize(p.id, id, body.attested === true));
         }
+        if (sub === "traspaso" && m === "GET") {
+          // Conector Rayen (prototipo): solo anamnesis finalizadas, sin transcripción ni respaldos.
+          const out = buildTransfer(await service.read(p.id, id), p.name, now());
+          logEvent("transfer_prepared", { fields: out.fields.filter((f) => !f.notReported).length });
+          return sendJson(res, 200, out);
+        }
         if (sub === "export" && m === "GET") {
           const snap = await service.read(p.id, id);
           if (snap.status !== "finalizada")
@@ -558,6 +566,14 @@ export function createApp(config: Config, deps: AppDeps = {}): App {
     if (file !== staticRoot && !file.startsWith(staticRoot + sep)) {
       res.writeHead(403).end();
       return;
+    }
+    // Carpetas con index.html propio (simulador de ficha, página de la extensión).
+    if (existsSync(file) && statSync(file).isDirectory() && existsSync(join(file, "index.html"))) {
+      if (!url.pathname.endsWith("/")) {
+        res.writeHead(301, { Location: `${url.pathname}/` }).end();
+        return;
+      }
+      file = join(file, "index.html");
     }
     if (!existsSync(file) || statSync(file).isDirectory()) {
       if (extname(rel)) {

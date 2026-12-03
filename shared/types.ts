@@ -256,3 +256,37 @@ export const ROLE_LABEL: Record<SpeakerRole, string> = {
   acompanante: "Acompañante",
   sin_asignar: "Sin asignar",
 };
+
+/**
+ * Traspaso de una anamnesis FINALIZADA a la extensión del navegador que completa
+ * la ficha clínica (conector Rayen, prototipo). Solo valores revisados y
+ * confirmados por el profesional; sin transcripción ni respaldos.
+ */
+export interface TransferPayload {
+  kind: "anamnesis-automatica/traspaso";
+  version: 1;
+  interviewId: string;
+  title: string;
+  templateName: string;
+  templateId: string;
+  templateVersion: number;
+  finalizedAt: string;
+  professionalName: string;
+  demo: boolean;
+  /** Generado ahora; la extensión lo descarta al vencer o en el corte diario. */
+  createdAt: string;
+  expiresAt: string;
+  fields: TransferField[];
+}
+
+export interface TransferField {
+  id: string;
+  concept: string | null;
+  section: string;
+  label: string;
+  value: string;
+  /** El campo quedó «No referido». */
+  notReported: boolean;
+  /** Texto escrito o corregido por el profesional (no una propuesta confirmada tal cual). */
+  editedByProfessional: boolean;
+}
