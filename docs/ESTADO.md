@@ -1,6 +1,6 @@
 # Estado de Anamnesis Automática
 
-Última actualización: llenado asistido con Claude, 27-11-2026.
+Última actualización: prototipo del conector a la ficha clínica (Rayen), 02-12-2026.
 
 Orden vigente (decisión del responsable): 1) cuentas y persistencia ✅, 2) vencimiento diario y limpieza local ✅, 3) modo offline cifrado y sincronización ✅, 4) micrófono y transcripción ✅ código / ⚠️ proveedor, 5) llenado con Claude ✅ código / ⚠️ API real. Voz e IA offline: capacidad posterior por evaluar.
 
@@ -141,3 +141,16 @@ lógica de demostración) · ⏳ Pendiente (no existe aún)
 | Respuestas tardías | ✅ | Ligadas a la entrevista, la versión de la transcripción y la sesión. Se descartan tras cierre de sesión, corte diario, revocación, cambio de transcripción o nueva solicitud. |
 | Persistencia | ✅ | Migración `005_ai_fill.sql` (columna `ai` en la fila de la entrevista, mismo dueño y RLS). |
 | Calidad en español de Chile | ⏳ | Requiere prueba con la API real y transcripciones ficticias. |
+
+## Conector a la ficha clínica (Rayen): prototipo
+
+| Función | Estado | Detalle |
+|---|---|---|
+| Extensión Chrome/Edge (Manifest V3) | ✅ prototipo | `extension/`; instalación desde `/extension/` de la app. |
+| Envío desde la app | ✅ | Solo anamnesis finalizadas; `GET /api/interviews/:id/traspaso`. |
+| Vista previa y confirmación de paciente | ✅ | Paciente, RUT, atención y formulario; campo por campo, actual y propuesto. |
+| No sobrescribir, detenerse ante cambios, validar aceptación, detectar guardado automático | ✅ | Probado con la extensión real en Chromium contra el simulador. |
+| Nunca guardar ni firmar | ✅ | Sin clics ni envío de formularios. |
+| Simulador de ficha | ✅ | `/simulador-ficha/`, datos ficticios, sin marca de Rayen. |
+| Perfil de la ficha real de Rayen | ⏳ | Requiere autorización y ambiente de pruebas. Ver `docs/CONECTOR_RAYEN.md`. |
+| Integración oficial de escritura | ⏳ | No hay documentación pública; consultar con Saydex/Rayen vía TI. |

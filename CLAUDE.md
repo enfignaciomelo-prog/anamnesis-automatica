@@ -146,6 +146,10 @@ borrador de anamnesis según la plantilla seleccionada.
 - **Escucha:** pertenece a la sesión que la inició o reanudó; solo esa sesión
   queda exenta del bloqueo por inactividad y solo su cierre, vencimiento o
   revocación pausa la escucha (no la de una sesión observadora).
+- **Conector a la ficha (prototipo):** extensión MV3 con permisos `storage`,
+  `sidePanel`, `alarms` y solo el dominio de la app; traspaso solo de anamnesis
+  finalizadas, en `chrome.storage.session` con vencimiento (60 min o 23:59);
+  selectores verificables por perfil; nunca guarda, firma ni envía formularios.
 - **TLS PostgreSQL:** en producción, verificado con `DATABASE_CA_CERT`; prohibido
   `rejectUnauthorized:false`, `DATABASE_SSL=disable` y `sslmode` sin verificación.
 
@@ -163,8 +167,9 @@ Voz e IA offline: capacidad posterior por evaluar.
 - Región del servidor de aplicación (Render no tiene región en Sudamérica).
 - Política institucional de conservación y eliminación del historial (hoy:
   conservación hasta que el profesional elimine o configure la eliminación).
-- Conector Rayen: después de offline, micrófono y llenado con Claude (se puede
-  investigar antes la opción oficial).
+- Conector Rayen: prototipo hecho contra el simulador (`extension/`,
+  `docs/CONECTOR_RAYEN.md`). Usarlo con Rayen real requiere autorización de TI,
+  de Rayen y del área legal; no decidir sin consultar.
 
 ## Skills del proyecto (`.claude/skills/`)
 

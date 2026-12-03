@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="es-CL">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Completar en Rayen</title>
+    <link rel="stylesheet" href="panel.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Completar en Rayen</h1>
+      <p class="sub">Prototipo. Completa la ficha con una anamnesis finalizada; guardar y firmar lo haces tú.</p>
+    </header>
+
+    <section id="s-anamnesis" aria-labelledby="t-anamnesis">
+      <h2 id="t-anamnesis">Anamnesis recibida</h2>
+      <div id="anamnesis"></div>
+    </section>
+
+    <section id="s-ficha" aria-labelledby="t-ficha">
+      <h2 id="t-ficha">Ficha abierta</h2>
+      <div id="ficha"></div>
+      <button type="button" id="b-detectar" class="sec">Volver a revisar la ficha</button>
+    </section>
+
+    <section id="s-vista" aria-labelledby="t-vista" hidden>
+      <h2 id="t-vista">Vista previa</h2>
+      <label class="confirma"><input type="checkbox" id="c-paciente" /> <span id="c-paciente-txt"></span></label>
+      <label class="opcion"><input type="checkbox" id="c-noref" /> Escribir también «No referido» en los campos sin datos</label>
+      <ol id="vista" class="vista"></ol>
+      <div id="sin-destino"></div>
+      <button type="button" id="b-completar" class="pri" disabled>Completar en Rayen</button>
+      <p class="nota">No se presiona Guardar, Firmar ni Finalizar. Revisa el formulario y guárdalo tú.</p>
+    </section>
+
+    <section id="s-resultado" aria-live="polite"></section>
+    <script src="perfiles.js"></script>
+    <script src="panel.js"></script>
+  </body>
+</html>

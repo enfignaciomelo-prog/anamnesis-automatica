@@ -1,0 +1,37 @@
+:root {
+  --tinta: #22303f;
+  --linea: #c9d1db;
+  --fondo: #eef1f4;
+  --campo: #ffffff;
+  --rojo: #9b1c1c;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.45 "Segoe UI", system-ui, sans-serif; color: var(--tinta); background: var(--fondo); }
+.aviso {
+  margin: 0; padding: 0.55rem 1rem; font-weight: 600; color: #4a3500;
+  background: repeating-linear-gradient(135deg, #ffe9a8 0 14px, #fff3cc 14px 28px);
+  border-bottom: 1px solid #d9b85c;
+}
+.cabecera {
+  display: flex; flex-wrap: wrap; gap: 0.5rem 2rem; padding: 0.75rem 1rem;
+  background: #2f4054; color: #fff;
+}
+.cabecera div { display: grid; grid-template-columns: auto auto; gap: 0.1rem 0.6rem; align-items: baseline; }
+.etq { font-size: 0.8rem; opacity: 0.8; }
+main { max-width: 760px; padding: 1rem; }
+fieldset { border: 1px solid var(--linea); background: #f8fafb; margin: 0 0 1rem; padding: 0.75rem 1rem 1rem; }
+legend { font-weight: 700; padding: 0 0.3rem; }
+label { display: block; margin-top: 0.7rem; font-weight: 600; }
+textarea { width: 100%; margin-top: 0.25rem; padding: 0.4rem 0.5rem; font: inherit; border: 1px solid #9aa7b5; background: var(--campo); }
+textarea[aria-invalid="true"] { border-color: var(--rojo); outline: 2px solid #f3c2c2; }
+.error { color: var(--rojo); font-weight: 600; }
+.pie { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem; align-items: center; }
+[data-campo="autoguardado"] { font-size: 0.9rem; color: #3c5a3c; }
+.botones button, .pruebas button { font: inherit; padding: 0.45rem 0.9rem; border: 1px solid #5b6b7c; background: #fff; cursor: pointer; }
+#btn-firmar { background: #2f4054; color: #fff; }
+.contador { font-size: 0.85rem; color: #55606c; }
+.pruebas { max-width: 760px; margin: 0 1rem 2rem; padding: 0.75rem 1rem; border: 1px dashed #8a96a3; background: #fff; }
+.pruebas h2 { margin: 0 0 0.25rem; font-size: 1rem; }
+.pruebas p { margin: 0 0 0.6rem; font-size: 0.9rem; }
+.pruebas button { margin: 0 0.4rem 0.4rem 0; }
+.pruebas label { font-weight: 400; }

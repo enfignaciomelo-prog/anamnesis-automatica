@@ -547,6 +547,71 @@ function Draft({
   );
 }
 
+/**
+ * Conector Rayen (prototipo): entrega la anamnesis FINALIZADA a la extensión del
+ * navegador por mensajes de la misma página. La extensión muestra una vista
+ * previa en la ficha y nunca guarda ni firma.
+ */
+function RayenTransfer({ id }: { id: string }) {
+  const [present, setPresent] = useState<boolean | null>(null);
+  const [state, setState] = useState<{ kind: "idle" | "sending" | "ok" | "error"; msg?: string }>({ kind: "idle" });
+  useEffect(() => {
+    const onMsg = (e: MessageEvent) => {
+      if (e.source !== window || e.origin !== location.origin) return;
+      const d = e.data as { fuente?: string; tipo?: string; mensaje?: string };
+      if (d?.fuente !== "aa-extension") return;
+      if (d.tipo === "aa:extension-presente") setPresent(true);
+      if (d.tipo === "aa:traspaso-recibido") setState({ kind: "ok" });
+      if (d.tipo === "aa:traspaso-error") setState({ kind: "error", msg: d.mensaje });
+    };
+    window.addEventListener("message", onMsg);
+    window.postMessage({ fuente: "aa-app", tipo: "aa:hay-extension" }, location.origin);
+    const t = setTimeout(() => setPresent((p) => p ?? false), 800);
+    return () => {
+      window.removeEventListener("message", onMsg);
+      clearTimeout(t);
+    };
+  }, []);
+  const send = async () => {
+    setState({ kind: "sending" });
+    try {
+      const traspaso = await api.transfer(id);
+      window.postMessage({ fuente: "aa-app", tipo: "aa:traspaso", traspaso }, location.origin);
+      setTimeout(() => setState((s) => (s.kind === "sending" ? { kind: "error", msg: "La extensión no respondió." } : s)), 3000);
+    } catch (e) {
+      setState({ kind: "error", msg: e instanceof Error ? e.message : "No se pudo preparar el envío." });
+    }
+  };
+  return (
+    <section className="rayen" aria-labelledby="rayen-t">
+      <h2 id="rayen-t">Completar la ficha clínica (prototipo)</h2>
+      <p className="muted small">
+        Con la extensión instalada en Chrome o Edge del computador, la anamnesis finalizada se puede completar en la ficha
+        con vista previa y confirmación. La extensión nunca guarda ni firma: eso lo haces tú. Por ahora solo funciona con
+        el <a href="/simulador-ficha/" target="_blank" rel="noopener">simulador de ficha</a> (datos ficticios).
+      </p>
+      {present === false && (
+        <p className="banner small">
+          No se detectó la extensión en este navegador. <a href="/extension/">Ver cómo instalarla</a>.
+        </p>
+      )}
+      <button className="btn" onClick={send} disabled={!present || state.kind === "sending"}>
+        {state.kind === "sending" ? "Enviando…" : "Enviar a la extensión"}
+      </button>
+      {state.kind === "ok" && (
+        <p className="ok small" role="status">
+          Lista en la extensión por 60 minutos (o hasta las 23:59). Abre la ficha y toca el ícono de la extensión.
+        </p>
+      )}
+      {state.kind === "error" && (
+        <p className="error small" role="alert">
+          {state.msg}
+        </p>
+      )}
+    </section>
+  );
+}
+
 /** Llenado asistido con Claude: solicitud, estado y avisos. Las propuestas se muestran en cada campo. */
 function AiFillPanel({ snap, onFill }: { snap: InterviewSnapshot; onFill: () => void }) {
   const ai = snap.ai!;
@@ -872,6 +937,7 @@ function Review({
               </a>
             )}
           </div>
+          <RayenTransfer id={snap.id} />
         </>
       ) : (
         <>

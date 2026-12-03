@@ -10,9 +10,9 @@
   "scripts": {
     "dev": "vite",
     "dev:server": "tsx watch server/index.ts",
-    "build": "vite build && npm run build:server",
+    "build": "vite build && node scripts/pack-extension.mjs && npm run build:server",
     "build:server": "esbuild server/index.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outfile=build/server.js && rm -rf build/migrations && cp -r server/real/migrations build/migrations",
-    "build:web:offline": "node scripts/build-web-offline.mjs",
+    "build:web:offline": "node scripts/build-web-offline.mjs && node scripts/pack-extension.mjs",
     "start": "node build/server.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "typecheck:server": "tsc -p tsconfig.server.json --noEmit",
@@ -21,7 +21,8 @@
     "test:e2e:voz": "python3 .claude/skills/webapp-testing/scripts/with_server.py --server \"exec env PORT=4174 node --import tsx tests/e2e/voice_server.ts\" --port 4174 -- python3 tests/e2e/voice_flow.py",
     "fixtures": "python3 scripts/make-fixtures.py",
     "typecheck:offline": "tsc -p tsconfig.offline.json --noEmit",
-    "test:e2e:claude": "python3 .claude/skills/webapp-testing/scripts/with_server.py --server \"exec env DEMO_SPEED=20 ALLOW_TEST_FILL=true PORT=4175 node --import tsx server/index.ts\" --port 4175 -- python3 tests/e2e/claude_fill_flow.py"
+    "test:e2e:claude": "python3 .claude/skills/webapp-testing/scripts/with_server.py --server \"exec env DEMO_SPEED=20 ALLOW_TEST_FILL=true PORT=4175 node --import tsx server/index.ts\" --port 4175 -- python3 tests/e2e/claude_fill_flow.py",
+    "test:e2e:extension": "python3 .claude/skills/webapp-testing/scripts/with_server.py --server \"exec env DEMO_SPEED=20 PORT=4176 node --import tsx server/index.ts\" --port 4176 -- python3 tests/e2e/extension_flow.py"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "0.137.0",
