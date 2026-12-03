@@ -1,0 +1,9 @@
+body { margin: 0; font: 16px/1.55 "Segoe UI", system-ui, sans-serif; color: #1f2a37; background: #fff; }
+main { max-width: 44rem; padding: 1.5rem 1.25rem 3rem; }
+h1 { font-size: 1.5rem; line-height: 1.25; margin: 0 0 0.75rem; }
+h2 { font-size: 1.1rem; margin: 1.75rem 0 0.4rem; }
+.estado { padding: 0.6rem 0.8rem; border-left: 4px solid #8a5a00; background: #fff6df; }
+li { margin: 0.3rem 0; }
+code { background: #f1f4f7; padding: 0.05rem 0.3rem; border-radius: 4px; }
+.descarga { display: inline-block; padding: 0.45rem 0.9rem; border-radius: 6px; background: #2459a6; color: #fff; font-weight: 700; text-decoration: none; }
+a { color: #2459a6; }

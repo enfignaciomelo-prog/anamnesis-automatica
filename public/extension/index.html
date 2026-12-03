@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="es-CL">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Extensión para completar la ficha (prototipo)</title>
+    <link rel="stylesheet" href="extension.css" />
+  </head>
+  <body>
+    <main>
+      <h1>Extensión para completar la ficha clínica</h1>
+      <p class="estado">Prototipo. Solo funciona con el <a href="/simulador-ficha/">simulador de ficha</a> y datos ficticios. No se usa con fichas reales hasta que lo autoricen TI del establecimiento y Rayen.</p>
+
+      <h2>Qué hace</h2>
+      <ol>
+        <li>En Anamnesis Automática finalizas la anamnesis y tocas «Enviar a la extensión».</li>
+        <li>Abres la ficha del paciente y tocas el ícono de la extensión: se abre un panel al costado.</li>
+        <li>El panel muestra paciente, RUT, atención y formulario. Debes confirmar que la anamnesis corresponde a ese paciente.</li>
+        <li>Para cada campo ves el texto actual de la ficha y el de la anamnesis. Un campo que ya tiene texto solo se reemplaza si lo marcas.</li>
+        <li>«Completar en Rayen» escribe los campos marcados, comprueba que la ficha los aceptó y se detiene. Guardar y firmar lo haces tú.</li>
+      </ol>
+
+      <h2>Instalarla en Chrome o Edge (computador)</h2>
+      <ol>
+        <li><a class="descarga" href="anamnesis-ficha-extension.zip" download>Descarga la extensión (.zip)</a> y descomprímela (clic derecho, «Extraer todo»).</li>
+        <li>Abre <code>chrome://extensions</code> (en Edge: <code>edge://extensions</code>) escribiéndolo en la barra de direcciones.</li>
+        <li>Activa «Modo de desarrollador».</li>
+        <li>Toca «Cargar descomprimida» y elige la carpeta que extrajiste (la que contiene <code>manifest.json</code>).</li>
+        <li>Fija la extensión con el ícono de pieza de rompecabezas para tenerla a mano.</li>
+      </ol>
+
+      <h2>Probarla</h2>
+      <ol>
+        <li>En Anamnesis Automática haz una entrevista de demostración, finalízala y toca «Enviar a la extensión».</li>
+        <li>Abre el <a href="/simulador-ficha/" target="_blank" rel="noopener">simulador de ficha</a> y toca el ícono de la extensión.</li>
+        <li>Confirma el paciente, revisa la vista previa y toca «Completar en Rayen».</li>
+        <li>Prueba las «Herramientas de prueba» del simulador: cambiar paciente, formulario o estructura detiene el conector.</li>
+      </ol>
+
+      <h2>Seguridad</h2>
+      <ul>
+        <li>Permisos solo para el sitio de Anamnesis Automática y el simulador. No lee contraseñas, cookies ni tokens.</li>
+        <li>La anamnesis queda solo en la memoria de la extensión, se borra a los 60 minutos, a las 23:59, al cerrar el navegador o tras completarla.</li>
+        <li>No registra contenido clínico y nunca presiona Guardar, Firmar ni Finalizar.</li>
+      </ul>
+      <p><a href="/">Volver a Anamnesis Automática</a></p>
+    </main>
+  </body>
+</html>
