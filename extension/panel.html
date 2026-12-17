@@ -9,7 +9,7 @@
   <body>
     <header>
       <h1>Completar en Rayen</h1>
-      <p class="sub">Prototipo. Completa la ficha con una anamnesis finalizada; guardar y firmar lo haces tú.</p>
+      <p class="sub">Prototipo para el simulador. Usa solo datos ficticios.</p>
     </header>
 
     <section id="s-anamnesis" aria-labelledby="t-anamnesis">
@@ -17,14 +17,16 @@
       <div id="anamnesis"></div>
     </section>
 
-    <section id="s-ficha" aria-labelledby="t-ficha">
+    <section id="s-ficha" aria-labelledby="t-ficha" hidden>
       <h2 id="t-ficha">Ficha abierta</h2>
       <div id="ficha"></div>
       <button type="button" id="b-detectar" class="sec">Volver a revisar la ficha</button>
     </section>
 
+    <section id="s-resultado" aria-live="polite"></section>
     <section id="s-vista" aria-labelledby="t-vista" hidden>
       <h2 id="t-vista">Vista previa</h2>
+      <p class="aviso precaucion">La ficha puede guardar un borrador automático desde el primer cambio. Revisa los campos antes de completar.</p>
       <label class="confirma"><input type="checkbox" id="c-paciente" /> <span id="c-paciente-txt"></span></label>
       <label class="opcion"><input type="checkbox" id="c-noref" /> Escribir también «No referido» en los campos sin datos</label>
       <ol id="vista" class="vista"></ol>
@@ -33,7 +35,6 @@
       <p class="nota">No se presiona Guardar, Firmar ni Finalizar. Revisa el formulario y guárdalo tú.</p>
     </section>
 
-    <section id="s-resultado" aria-live="polite"></section>
     <script src="perfiles.js"></script>
     <script src="panel.js"></script>
   </body>

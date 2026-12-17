@@ -9,7 +9,9 @@
   var $ = function (id) {
     return document.getElementById(id);
   };
-  var estado = { traspaso: null, tabId: null, deteccion: null, perfil: null, filas: [], ocupado: false };
+  const clave = chrome.extension.inIncognitoContext ? "envio-privado" : "envio";
+  let ventana, revision = 0, vence, comprobacion;
+  var estado = { envioId: null, traspaso: null, tabId: null, deteccion: null, perfil: null, filas: [], ocupado: false };
 
   function el(tag, attrs, hijos) {
     var e = document.createElement(tag);
@@ -35,7 +37,7 @@
   }
   function enviar(msg) {
     return new Promise(function (ok) {
-      chrome.runtime.sendMessage(msg, function (r) {
+      chrome.runtime.sendMessage({ ...msg, windowId: ventana }, function (r) {
         ok(chrome.runtime.lastError ? null : r);
       });
     });
@@ -48,20 +50,40 @@
     });
   }
 
-  async function cargarTraspaso() {
-    var r = await enviar({ tipo: "aa:leer-traspaso" });
-    estado.traspaso = r && r.traspaso;
+  // Borrar también los valores ocultos y las referencias de los manejadores.
+  function limpiarVista() {
+    revision++;
+    clearTimeout(vence);
+    clearInterval(comprobacion);
+    estado.envioId = estado.traspaso = estado.deteccion = estado.tabId = null;
+    estado.filas = [];
+    $("s-vista").hidden = true;
+    $("s-ficha").hidden = true;
+    $("c-paciente").checked = $("c-noref").checked = false;
+    $("b-completar").disabled = true;
+    for (const id of ["anamnesis", "ficha", "vista", "sin-destino", "c-paciente-txt"]) limpiar($(id));
+  }
+
+  async function iniciar(manual) {
+    if (estado.ocupado || ventana === undefined) return;
+    limpiarVista();
+    const turno = revision;
+    if (manual === true) limpiar($("s-resultado"));
+    const r = await enviar({ tipo: "aa:leer-traspaso" });
+    if (turno !== revision) return;
     var n = $("anamnesis");
-    limpiar(n);
-    if (!estado.traspaso) {
-      aviso(
-        n,
-        "info",
-        "No hay ninguna anamnesis lista. En Anamnesis Automática abre una anamnesis finalizada y toca «Enviar a la extensión».",
-      );
+    if (!r?.traspaso || r.venceMs <= Date.now()) {
+      aviso(n, "info", "No hay ninguna anamnesis lista. Abre una anamnesis finalizada en esta ventana y toca «Enviar a la extensión».");
       return;
     }
-    var t = estado.traspaso;
+    const { envioId, traspaso: t, venceMs } = r;
+    estado.traspaso = t;
+    estado.envioId = envioId;
+    vence = setTimeout(() => iniciar(true), venceMs - Date.now());
+    comprobacion = setInterval(async () => {
+      const sesion = await enviar({ tipo: "aa:revalidar", envioId });
+      if (revision === turno && !sesion?.ok) iniciar(true);
+    }, 15000);
     var conDatos = t.fields.filter(function (f) {
       return !f.notReported;
     }).length;
@@ -79,40 +101,22 @@
     );
     var b = el("button", { type: "button", clase: "sec", texto: "Descartar esta anamnesis de la extensión" });
     b.addEventListener("click", async function () {
-      await enviar({ tipo: "aa:descartar" });
-      await iniciar();
+      limpiarVista();
+      await enviar({ tipo: "aa:descartar", envioId });
+      await iniciar(true);
     });
     n.appendChild(b);
-  }
-
-  /** Pestaña de ficha clínica: la activa si corresponde; si no, la usada más recientemente. */
-  async function buscarPestana() {
-    var urls = [];
-    AA_PERFILES.forEach(function (p) {
-      urls = urls.concat(p.urls);
-    });
-    var tabs = await chrome.tabs.query({ url: urls });
-    if (!tabs.length) return null;
-    tabs.sort(function (a, b) {
-      return (b.active ? 1 : 0) - (a.active ? 1 : 0) || (b.lastAccessed || 0) - (a.lastAccessed || 0);
-    });
-    return tabs[0];
-  }
-
-  /** Revisa la ficha. `manual` (botón): también limpia el resultado anterior. */
-  async function detectar(manual) {
-    if (estado.ocupado) return;
-    $("s-vista").hidden = true;
-    if (manual === true) limpiar($("s-resultado"));
-    var n = $("ficha");
-    var tab = await buscarPestana();
-    if (!tab) {
-      estado.tabId = null;
-      aviso(n, "info", "Abre la ficha del paciente en otra pestaña. Este prototipo reconoce el simulador de ficha.");
+    $("s-ficha").hidden = false;
+    const [tab] = await chrome.tabs.query({ windowId: ventana, active: true, url: AA_PERFILES.flatMap(p => p.urls) });
+    if (turno !== revision) return;
+    n = $("ficha");
+    if (!tab?.url || new URL(tab.url).origin !== r.origen || tab.incognito !== chrome.extension.inIncognitoContext) {
+      aviso(n, "info", "Activa la pestaña del simulador de ficha en esta misma ventana.");
       return;
     }
     estado.tabId = tab.id;
     var d = await aPestana(tab.id, { tipo: "aa:detectar" });
+    if (turno !== revision) return;
     estado.deteccion = d;
     if (!d) return aviso(n, "alto", "No se pudo leer la ficha. Recarga la pestaña de la ficha y vuelve a revisar.");
     limpiar(n);
@@ -217,6 +221,7 @@
   }
 
   async function completar() {
+    if (estado.ocupado || !estado.envioId || !estado.deteccion?.ok || !$("c-paciente").checked) return;
     var d = estado.deteccion;
     var cambios = estado.filas
       .filter(function (f) {
@@ -227,20 +232,20 @@
       });
     var res = $("s-resultado");
     if (!cambios.length) return aviso(res, "info", "No hay campos marcados para completar.");
-    $("b-completar").disabled = true;
+    const { tabId, envioId, filas } = estado;
     estado.ocupado = true;
+    limpiarVista();
     aviso(res, "info", "Completando…");
-    var r = await aPestana(estado.tabId, {
-      tipo: "aa:completar",
-      esperado: d.identidad,
-      huella: d.huella,
-      cambios: cambios,
+    const r = await enviar({
+      tipo: "aa:completar", envioId, tabId, esperado: d.identidad, huella: d.huella, cambios,
     });
     estado.ocupado = false;
+    await iniciar();
     limpiar(res);
-    if (!r) return aviso(res, "alto", "Se perdió la comunicación con la ficha. Revisa el formulario antes de continuar.");
+    if (!r || (estado.envioId && estado.envioId !== envioId) || (!r.ok && !estado.envioId))
+      return aviso(res, "alto", "El envío o la ficha cambió. Puede haber cambios parciales. Revisa la ficha antes de continuar.");
     var etiquetas = {};
-    estado.filas.forEach(function (f) {
+    filas.forEach(function (f) {
       etiquetas[f.clave] = f.etiqueta;
     });
     var escritos = r.resultados.filter(function (x) {
@@ -250,7 +255,7 @@
       el("p", {
         clase: "aviso " + (r.ok ? "ok" : "alto"),
         role: r.ok ? "status" : "alert",
-        texto: r.ok ? "Listo: se completaron " + escritos.length + " campo(s) en la ficha." : r.motivo,
+        texto: r.ok ? "Se completaron " + escritos.length + " de " + cambios.length + " campos marcados." : r.motivo,
       }),
     );
     if (escritos.length)
@@ -269,52 +274,31 @@
           clase: "aviso " + (r.autoguardado && r.autoguardado.detectado ? "ok" : "precaucion"),
           texto:
             r.autoguardado && r.autoguardado.detectado
-              ? "La ficha guardó un borrador automático (" + r.autoguardado.texto + "). Aún debes revisar y guardar o firmar tú."
+              ? "La ficha guardó un borrador automático. Revisa los cambios antes de guardar o firmar."
               : "No se detectó guardado automático. Revisa el formulario y guárdalo tú en la ficha.",
         }),
       );
-    if (r.ok) {
-      // Mínima retención: una vez escrita, la anamnesis se elimina de la extensión.
-      await enviar({ tipo: "aa:descartar" });
-      await cargarTraspaso();
-      $("s-vista").hidden = true;
-    } else {
-      var b = el("button", { type: "button", clase: "sec", texto: "Volver a revisar la ficha" });
-      b.addEventListener("click", function () {
-        detectar(true);
-      });
-      res.appendChild(b);
-    }
   }
 
-  function actualizarBoton() {
-    $("b-completar").disabled = !$("c-paciente").checked;
-  }
-
-  async function iniciar() {
-    await cargarTraspaso();
-    await detectar();
-  }
-
-  $("b-detectar").addEventListener("click", function () {
-    detectar(true);
+  $("b-detectar").addEventListener("click", () => iniciar(true));
+  $("c-paciente").addEventListener("change", () => {
+    $("b-completar").disabled = !estado.envioId || !$("c-paciente").checked || estado.ocupado;
   });
-  $("c-paciente").addEventListener("change", actualizarBoton);
   $("c-noref").addEventListener("change", function () {
-    if (estado.deteccion && estado.deteccion.ok && estado.traspaso) vistaPrevia();
+    if (estado.deteccion?.ok && estado.traspaso) vistaPrevia();
   });
   $("b-completar").addEventListener("click", completar);
-  chrome.storage.session.onChanged.addListener(async function () {
-    if (estado.ocupado) return;
-    await cargarTraspaso();
-    // Llegó una anamnesis nueva: se vuelve a revisar la ficha para la vista previa.
-    if (estado.traspaso) detectar();
+  chrome.storage.session.onChanged.addListener((cambios) => {
+    if (cambios[clave]) iniciar(true);
   });
-  chrome.tabs.onUpdated.addListener(function (id, info) {
-    if (info.status === "complete") detectar();
+  chrome.tabs.onUpdated.addListener((id, info, tab) => {
+    if (tab.windowId === ventana && tab.active && info.status) iniciar();
   });
-  chrome.tabs.onActivated.addListener(function () {
-    detectar();
+  chrome.tabs.onActivated.addListener(({ windowId }) => {
+    if (windowId === ventana) iniciar();
   });
-  iniciar();
+  chrome.windows.getCurrent().then(w => {
+    ventana = w.id;
+    iniciar();
+  });
 })();
