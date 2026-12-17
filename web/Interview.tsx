@@ -86,7 +86,10 @@ export function InterviewScreen({
         setError(null);
         apply(s);
       },
-      (e: ApiError) => setError(e.message),
+      (e: ApiError) => {
+        setError(e.message);
+        if (e.code === "revision_cambiada") void api.interview(id).then(apply, () => undefined);
+      },
     );
 
   const [editors, setEditors] = useState(new Map<string, () => Promise<void>>());

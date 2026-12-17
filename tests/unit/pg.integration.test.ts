@@ -285,6 +285,93 @@ describe("PostgreSQL + Better Auth (integración real)", { skip }, () => {
     assert.equal(snap.body.fields.motivo.professionalValue, "DEMO editado en el PC");
   });
 
+  it("conserva un solo borrador ante ocho ediciones simultáneas y protege la revisión tras reiniciar", async () => {
+    const { body } = await a.json<{ interviewId: string }>("POST", "/api/offline/sync", {
+      clientId: randomUUID(), templateId: "generica", templateVersion: 1, createdAt: new Date().toISOString(),
+      revision: 1, fields: { motivo: "DEMO previo" },
+    });
+    const path = `/api/interviews/${body.interviewId}`;
+    const read = async () => (await a.json<InterviewSnapshot>("GET", path)).body;
+    const post = (action: string, data: unknown) => a.json("POST", path + action, data);
+    const original = await read();
+    const values = Array.from({ length: 8 }, (_, i) => `DEMO borrador ${i}`);
+    const results = await Promise.all(values.map((value) => post("/fields/motivo/draft", {
+      value, editVersion: original.fields.motivo.editVersion,
+    })));
+    assert.equal(results.filter((r) => r.status === 200).length, 1);
+    assert.equal(results.filter((r) => r.status === 409 && r.body.error === "edicion_cambiada").length, 7);
+    const saved = await read();
+    assert.equal(saved.fields.motivo.draftValue, values[results.findIndex((r) => r.status === 200)]);
+    assert.equal(saved.fields.motivo.status, "requiere_revision");
+
+    await app.close();
+    await start();
+    const restored = await read();
+    assert.equal(restored.updatedAt, saved.updatedAt);
+    assert.deepEqual(restored.fields.motivo, saved.fields.motivo);
+    assert.equal((await b.req("GET", path)).status, 404);
+    assert.equal((await post("/finalize", { attested: true, reviewedAt: restored.updatedAt })).status, 409);
+    assert.equal((await a.req("GET", path + "/traspaso")).status, 409);
+    const confirmed = await post("/fields/motivo/confirm", {
+      value: "DEMO revisado", editVersion: restored.fields.motivo.editVersion,
+      proposalVersion: restored.fields.motivo.proposalVersion,
+    });
+    assert.equal(confirmed.status, 200);
+    const fresh = await read();
+    assert.equal(fresh.fields.motivo.draftValue, null);
+    assert.equal((await post("/finalize", { attested: true, reviewedAt: restored.updatedAt })).status, 409);
+    assert.equal((await post("/finalize", { attested: true, reviewedAt: fresh.updatedAt })).status, 200);
+
+    await app.close();
+    await start();
+    assert.equal((await read()).status, "finalizada");
+    const exported = await a.req("GET", path + "/export?format=txt");
+    assert.equal(exported.status, 200);
+    const text = await exported.text();
+    assert.match(text, /DEMO revisado/);
+    assert.doesNotMatch(text, /DEMO borrador|DEMO previo/);
+    assert.equal((await b.req("GET", path + "/export?format=txt")).status, 404);
+  });
+
+  it("una sincronización en curso impide finalizar la versión anterior", async () => {
+    const ownerId = (await a.json<SessionInfo>("GET", "/api/session")).body.professional.id;
+    const draft = { clientId: randomUUID(), templateId: "generica", templateVersion: 1, createdAt: new Date().toISOString() };
+    const first = await a.json<{ interviewId: string }>("POST", "/api/offline/sync", {
+      ...draft, revision: 1, fields: { motivo: "DEMO previo" },
+    });
+    const id = first.body.interviewId;
+    const path = `/api/interviews/${id}`;
+    // Hay una pantalla abierta en la versión 1. PostgreSQL ya escribió la 2
+    // dentro de una transacción, pero aún no confirmó el cambio.
+    const original = await app.service.snapshot(await app.service.record(ownerId, id));
+    const transaction = app.store.withOfflineSync.bind(app.store);
+    let closing: Promise<string> | undefined;
+    app.store.withOfflineSync = (owner, client, apply) => transaction(owner, client, async (store) => {
+      const result = await apply(store);
+      closing = app.service.finalize(ownerId, id, true, original.updatedAt)
+        .then(() => "finalizada", (err) => err.code);
+      await new Promise<void>((done) => setImmediate(done));
+      return result;
+    });
+    try {
+      const sync = await a.json("POST", "/api/offline/sync", {
+        ...draft, revision: 2, fields: { motivo: "DEMO sincronizado" },
+      });
+      assert.equal(sync.status, 200);
+      assert.equal(await closing, "revision_cambiada");
+    } finally {
+      app.store.withOfflineSync = transaction;
+    }
+    const current = await a.json<InterviewSnapshot>("GET", path);
+    assert.equal(current.body.status, "detenida");
+    assert.equal(current.body.fields.motivo.professionalValue, "DEMO sincronizado");
+    assert.equal((await a.req("GET", path + "/export?format=txt")).status, 409);
+    assert.equal((await a.json("POST", path + "/finalize", { attested: true, reviewedAt: current.body.updatedAt })).status, 200);
+    const text = await (await a.req("GET", path + "/export?format=txt")).text();
+    assert.match(text, /DEMO sincronizado/);
+    assert.doesNotMatch(text, /DEMO previo/);
+  });
+
   it("revierte toda la sincronización si falla el guardado del vínculo y permite reintentar", async () => {
     const { body: session } = await a.json<SessionInfo>("GET", "/api/session");
     const ownerId = session.professional.id;

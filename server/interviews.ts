@@ -116,18 +116,16 @@ export class InterviewService {
       this.live.delete(id);
   }
 
-  /** Comprobar la versión y escribir en un mismo turno, incluso sin conexión SSE. */
-  private async review<T>(ownerId: string, id: string, action: (r: InterviewRecord) => Promise<T>) {
+  /** El turno incluye la lectura de la versión y la publicación de la escritura.
+   * También lo usa el sincronizador antes de abrir su transacción SQL. */
+  async withRevision<T>(id: string, action: () => Promise<T>) {
     const previous = this.reviews.get(id);
     let release!: () => void;
     const turn = new Promise<void>((done) => { release = done; });
     this.reviews.set(id, turn);
     try {
       await previous;
-      const r = await this.get(ownerId, id);
-      this.requireEditable(r);
-      this.retain(r);
-      return await action(r);
+      return await action();
     } finally {
       if (this.reviews.get(id) === turn) {
         this.reviews.delete(id);
@@ -135,6 +133,15 @@ export class InterviewService {
       }
       release();
     }
+  }
+
+  private review<T>(ownerId: string, id: string, action: (r: InterviewRecord) => Promise<T>) {
+    return this.withRevision(id, async () => {
+      const r = await this.get(ownerId, id);
+      this.requireEditable(r);
+      this.retain(r);
+      return action(r);
+    });
   }
 
   /** Escribe en orden; el resultado indica si el servidor confirmó el guardado. */
