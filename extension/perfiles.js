@@ -14,9 +14,12 @@ var AA_PERFILES = [
     ruta: /^\/simulador-ficha\//,
     paciente: { nombre: '[data-campo="paciente-nombre"]', rut: '[data-campo="paciente-rut"]' },
     atencion: '[data-campo="atencion-id"]',
-    formulario: { selector: '[data-campo="formulario-tipo"]', esperado: "Anamnesis" },
-    // Si falta cualquiera de estos elementos, la estructura cambió y el conector se detiene.
-    estructura: ['form#ficha[data-estructura="anamnesis-v1"]', '[data-campo="autoguardado"]'],
+    formulario: {
+      selector: '[data-campo="formulario-tipo"]',
+      esperado: "Anamnesis",
+      raiz: 'form#ficha[data-estructura="anamnesis-v1"]',
+      limite: "data-max",
+    },
     autoguardado: { selector: '[data-campo="autoguardado"]', atributo: "data-guardado" },
     // El valor se considera aceptado si la página lo validó y lo registró en su modelo.
     aceptado: { invalido: '[aria-invalid="true"]', modelo: { atributo: "data-modelo", valor: "ok" } },

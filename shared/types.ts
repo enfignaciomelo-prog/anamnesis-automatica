@@ -210,6 +210,8 @@ export interface InterimEvent {
 }
 
 export interface SessionInfo {
+  /** Referencia opaca para detectar cambios de sesión. No autentica peticiones. */
+  sessionMark: string;
   professional: { id: string; name: string; email?: string };
   demo: boolean;
   /** "demo" (perfiles ficticios) o "cuentas" (correo y contraseña). */
@@ -263,6 +265,7 @@ export const ROLE_LABEL: Record<SpeakerRole, string> = {
  * confirmados por el profesional; sin transcripción ni respaldos.
  */
 export interface TransferPayload {
+  sessionMark: string;
   kind: "anamnesis-automatica/traspaso";
   version: 1;
   interviewId: string;

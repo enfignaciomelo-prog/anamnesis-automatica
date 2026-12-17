@@ -11,7 +11,8 @@
   --verde-f: #e8f5ec;
 }
 * { box-sizing: border-box; }
-body { margin: 0; padding: 0.9rem 1rem 2rem; font: 14px/1.45 "Segoe UI", system-ui, sans-serif; color: var(--tinta); background: #fff; }
+body { margin: 0; padding: 0.9rem 1rem 2rem; font: 14px/1.45 "Segoe UI", system-ui, sans-serif; color: var(--tinta); background: #fff; overflow-wrap: anywhere; }
+:focus-visible { outline: 3px solid var(--accion); outline-offset: 3px; }
 h1 { font-size: 1.15rem; margin: 0; }
 h2 { font-size: 0.95rem; margin: 1.1rem 0 0.4rem; color: var(--suave); }
 .sub { margin: 0.2rem 0 0; color: var(--suave); }

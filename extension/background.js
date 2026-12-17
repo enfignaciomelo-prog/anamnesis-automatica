@@ -1,83 +1,158 @@
 /*
- * Servicio de la extensión. Guarda la anamnesis recibida SOLO en
- * chrome.storage.session (memoria; se borra al cerrar el navegador), sin acceso
- * para los scripts de página, y la elimina al vencer (60 minutos o corte diario
- * de las 23:59, lo que llegue primero).
+ * La memoria de sesión contiene solo la referencia al documento de origen.
+ * Ni los campos ni los datos del profesional pasan a chrome.storage.
  */
 "use strict";
-var ORIGENES_APP = ["https://anamnesis-automatica.onrender.com", "http://localhost"];
+
+const privado = chrome.extension.inIncognitoContext;
+const clave = privado ? "envio-privado" : "envio";
+const alarma = "vence-" + clave;
+const app = "https://anamnesis-automatica.onrender.com";
 
 function origenPermitido(origen) {
-  return ORIGENES_APP.some(function (o) {
-    return origen === o || (o === "http://localhost" && /^http:\/\/localhost(:\d+)?$/.test(origen));
-  });
-}
-
-function valido(t) {
-  return (
-    t &&
-    t.kind === "anamnesis-automatica/traspaso" &&
-    t.version === 1 &&
-    typeof t.interviewId === "string" &&
-    typeof t.expiresAt === "string" &&
-    !isNaN(Date.parse(t.expiresAt)) &&
-    Array.isArray(t.fields) &&
-    t.fields.length <= 200 &&
-    t.fields.every(function (f) {
-      return f && typeof f.id === "string" && typeof f.label === "string" && typeof f.value === "string" && f.value.length <= 10000;
-    })
-  );
+  return origen === app || /^http:\/\/localhost(:\d+)?$/.test(origen);
 }
 
 chrome.storage.session.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
-chrome.runtime.onInstalled.addListener(function () {
+function habilitarPanel() {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
-});
-chrome.runtime.onStartup.addListener(function () {
-  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
-});
+}
+chrome.runtime.onInstalled.addListener(habilitarPanel);
+chrome.runtime.onStartup.addListener(habilitarPanel);
 
+// Serializar solo los cambios en storage. Una alarma, una respuesta o un
+// descarte atrasados nunca deben eliminar el envío que los reemplazó.
+let cola = Promise.resolve();
+function cambiar(fn) {
+  const resultado = cola.then(fn);
+  cola = resultado.catch(() => {});
+  return resultado;
+}
 async function leer() {
-  var r = await chrome.storage.session.get("traspaso");
-  var t = r.traspaso;
-  if (t && Date.now() >= Date.parse(t.expiresAt)) {
-    await chrome.storage.session.remove("traspaso");
+  return (await chrome.storage.session.get(clave))[clave];
+}
+function alOrigen(ref, tipo, incluirDatos = false) {
+  return chrome.tabs.sendMessage(ref.tabId, { tipo, envioId: ref.envioId, incluirDatos }, {
+    documentId: ref.documentId,
+  }).catch(() => null);
+}
+function retirar(envioId) {
+  return cambiar(async () => {
+    const ref = await leer();
+    if (!ref || ref.envioId !== envioId) return false;
+    await chrome.storage.session.remove(clave);
+    await chrome.alarms.clear(alarma);
+    return true;
+  });
+}
+chrome.storage.session.onChanged.addListener((cambios) => {
+  const anterior = cambios[clave]?.oldValue;
+  if (anterior && anterior.envioId !== cambios[clave].newValue?.envioId)
+    void alOrigen(anterior, "aa:olvidar");
+});
+chrome.alarms.onAlarm.addListener(async ({ name }) => {
+  if (name !== alarma) return;
+  const ref = await leer();
+  if (ref && ref.venceMs <= Date.now()) await retirar(ref.envioId);
+});
+async function cerrarOrigen(id, info) {
+  const ref = await leer();
+  if (ref?.tabId === id && ref.windowId === (info.oldWindowId ?? info.windowId)) await retirar(ref.envioId);
+}
+chrome.tabs.onRemoved.addListener(cerrarOrigen);
+chrome.tabs.onDetached.addListener(cerrarOrigen);
+
+async function consultar(ref, incluirDatos) {
+  if (!ref || ref.pendiente) return null;
+  const origen = await chrome.tabs.get(ref.tabId).catch(() => null);
+  if (origen?.windowId !== ref.windowId || origen.incognito !== privado) {
+    await retirar(ref.envioId);
     return null;
   }
-  return t || null;
+  const r = Date.now() < ref.venceMs && await alOrigen(ref, "aa:consultar", incluirDatos);
+  if (!r?.ok || Date.now() >= ref.venceMs) {
+    await retirar(ref.envioId);
+    return null;
+  }
+  return (await leer())?.envioId === ref.envioId ? r : null;
 }
 
-chrome.alarms.onAlarm.addListener(function (a) {
-  if (a.name === "aa-vence") chrome.storage.session.remove("traspaso");
-});
+async function fichaActiva(ref, tabId) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab?.active || !tab.url || tab.incognito !== privado || tab.windowId !== ref.windowId) return false;
+  const url = new URL(tab.url);
+  return url.origin === ref.origen && url.pathname.startsWith("/simulador-ficha/");
+}
 
-chrome.runtime.onMessage.addListener(function (msg, sender, responder) {
-  if (!msg || typeof msg.tipo !== "string" || sender.id !== chrome.runtime.id) return false;
-  if (msg.tipo === "aa:guardar-traspaso") {
-    // Solo desde el puente en la app (pestaña con origen permitido).
-    if (!sender.tab || !origenPermitido(sender.origin)) return responder({ ok: false, mensaje: "Origen no permitido." }), false;
-    if (!valido(msg.traspaso)) return responder({ ok: false, mensaje: "La anamnesis recibida no es válida." }), false;
-    if (Date.now() >= Date.parse(msg.traspaso.expiresAt)) return responder({ ok: false, mensaje: "La anamnesis ya venció." }), false;
-    chrome.storage.session.set({ traspaso: msg.traspaso }).then(function () {
-      chrome.alarms.create("aa-vence", { when: Date.parse(msg.traspaso.expiresAt) });
-      responder({ ok: true });
-    });
-    return true;
+// El servicio dirige la escritura a una sola ficha. El script de esa ficha
+// comprueba la vigencia antes de cada cambio, incluso si el panel se cerró.
+let destino = null;
+async function completar(ref, msg) {
+  if (destino) return null;
+  destino = { tabId: msg.tabId, envioId: ref.envioId };
+  try {
+    if (!await consultar(ref, false) || !await fichaActiva(ref, msg.tabId)) return null;
+    const r = await chrome.tabs.sendMessage(msg.tabId, {
+      tipo: "aa:completar", envioId: ref.envioId, venceMs: ref.venceMs,
+      esperado: msg.esperado, huella: msg.huella, cambios: msg.cambios,
+    }, { frameId: 0 });
+    if (r?.ok && !await retirar(ref.envioId)) return null;
+    return r;
+  } finally {
+    destino = null;
   }
-  // El resto, solo desde páginas de la propia extensión (panel), nunca desde scripts en sitios web.
-  if (!sender.url || sender.url.indexOf(chrome.runtime.getURL("")) !== 0) return false;
+}
+
+async function atender(msg, sender) {
+  const tab = sender.tab;
+  if (tab && tab.incognito !== privado) return null;
+  if (tab && sender.frameId === 0 && sender.documentId && origenPermitido(sender.origin)) {
+    if (msg.tipo === "aa:reservar" || msg.tipo === "aa:guardar-traspaso") {
+      return cambiar(async () => {
+        // Reservar ANTES del GET. Si otra pestaña inició un envío durante
+        // la descarga, la respuesta anterior ya no puede sustituirlo.
+        const reserva = msg.tipo === "aa:reservar";
+        const venceMs = reserva ? Date.now() + 12000 : msg.venceMs;
+        if (!msg.envioId || !(venceMs > Date.now() && venceMs <= Date.now() + 3600000)) return null;
+        if (!reserva) {
+          const actual = await leer();
+          if (!actual?.pendiente || actual.envioId !== msg.envioId || actual.documentId !== sender.documentId ||
+              actual.windowId !== tab.windowId || Date.now() >= actual.venceMs) return null;
+        }
+        const ref = {
+          envioId: msg.envioId, venceMs, origen: sender.origin,
+          tabId: tab.id, windowId: tab.windowId, documentId: sender.documentId,
+        };
+        if (reserva) ref.pendiente = true;
+        await chrome.alarms.create(alarma, { when: ref.venceMs });
+        await chrome.storage.session.set({ [clave]: ref });
+        return { ok: true };
+      });
+    }
+    const ref = await leer();
+    if (!ref || ref.envioId !== msg.envioId || ref.origen !== sender.origin) return null;
+    if (msg.tipo === "aa:retirar" && ref.documentId === sender.documentId)
+      return { ok: await retirar(ref.envioId) };
+    if (msg.tipo === "aa:vigente" && destino?.envioId === ref.envioId && destino.tabId === tab.id)
+      return { ok: Boolean(await consultar(ref, false)) && await fichaActiva(ref, tab.id) };
+    return null;
+  }
+  if (sender.url !== chrome.runtime.getURL("panel.html")) return null;
+  const ref = await leer();
+  if (!ref || ref.pendiente || ref.windowId !== msg.windowId) return null;
   if (msg.tipo === "aa:leer-traspaso") {
-    leer().then(function (t) {
-      responder({ traspaso: t });
-    });
-    return true;
+    const datos = await consultar(ref, true);
+    return datos && { ...datos, envioId: ref.envioId, origen: ref.origen, venceMs: ref.venceMs };
   }
-  if (msg.tipo === "aa:descartar") {
-    chrome.storage.session.remove("traspaso").then(function () {
-      chrome.alarms.clear("aa-vence");
-      responder({ ok: true });
-    });
-    return true;
-  }
-  return false;
+  if (ref.envioId !== msg.envioId) return null;
+  if (msg.tipo === "aa:descartar") return { ok: await retirar(ref.envioId) };
+  if (msg.tipo === "aa:completar") return completar(ref, msg);
+  if (msg.tipo === "aa:revalidar") return consultar(ref, false);
+  return null;
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, responder) => {
+  if (!msg || sender.id !== chrome.runtime.id) return false;
+  atender(msg, sender).then(responder, () => responder(null));
+  return true;
 });

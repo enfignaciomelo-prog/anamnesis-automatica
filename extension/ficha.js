@@ -11,13 +11,17 @@
   var perfil = null;
   for (var i = 0; i < AA_PERFILES.length; i++) if (AA_PERFILES[i].ruta.test(location.pathname)) perfil = AA_PERFILES[i];
 
+  function unico(sel) {
+    var nodos = document.querySelectorAll(sel);
+    return nodos.length === 1 ? nodos[0] : null;
+  }
   function texto(sel) {
-    var el = document.querySelector(sel);
+    var el = unico(sel);
     var t = el ? el.textContent.trim() : "";
     return t || null;
   }
   function campo(c) {
-    return document.querySelector(c.selector);
+    return unico(c.selector);
   }
   function identidad() {
     return {
@@ -27,17 +31,25 @@
       formulario: texto(perfil.formulario.selector),
     };
   }
-  function faltantes() {
-    var f = perfil.estructura.filter(function (s) {
-      return !document.querySelector(s);
-    });
-    perfil.campos.forEach(function (c) {
-      if (!campo(c)) f.push(c.selector);
-    });
-    return f;
+  // Distingue incluso dos formularios con iguales selectores tras un recambio del DOM.
+  // El identificador no contiene datos de la ficha y se pierde al abandonar la página.
+  var tokens = new WeakMap();
+  function token(el) {
+    if (!tokens.has(el)) tokens.set(el, crypto.randomUUID());
+    return tokens.get(el);
   }
-  function huella(id) {
-    return [perfil.id, id.rut, id.atencion, id.formulario, perfil.campos.length, faltantes().length].join("|");
+  function huella() {
+    if (!perfil.ruta.test(location.pathname)) return null;
+    var form = unico(perfil.formulario.raiz);
+    var auto = unico(perfil.autoguardado.selector);
+    if (!form || !auto || !form.contains(auto)) return null;
+    var nodos = [form, auto];
+    for (var c of perfil.campos) {
+      var el = campo(c);
+      if (!el || el.form !== form || !form.contains(el)) return null;
+      nodos.push(el);
+    }
+    return nodos.map(token).join("|");
   }
 
   function detectar() {
@@ -51,7 +63,8 @@
         identidad: id,
         motivo: "El formulario abierto es «" + id.formulario + "». Este prototipo solo completa «" + perfil.formulario.esperado + "».",
       };
-    if (faltantes().length)
+    var firma = huella();
+    if (!firma)
       return {
         ok: false,
         identidad: id,
@@ -61,7 +74,7 @@
       ok: true,
       perfil: { id: perfil.id, nombre: perfil.nombre },
       identidad: id,
-      huella: huella(id),
+      huella: firma,
       campos: perfil.campos.map(function (c) {
         return { clave: c.clave, etiqueta: c.etiqueta, valorActual: campo(c).value };
       }),
@@ -71,11 +84,9 @@
   function escribir(el, valor) {
     // Setter nativo + eventos, para que fichas hechas con frameworks registren el cambio.
     var desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value");
-    el.focus();
     desc.set.call(el, valor);
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
-    el.blur();
   }
   function espera(ms) {
     return new Promise(function (r) {
@@ -96,6 +107,15 @@
     );
   }
 
+  async function vigente(req) {
+    try {
+      var respuesta = await chrome.runtime.sendMessage({ tipo: "aa:vigente", envioId: req.envioId });
+      return respuesta?.ok === true;
+    } catch {
+      return false;
+    }
+  }
+
   async function completar(req) {
     var d = detectar();
     if (!d.ok) return { ok: false, motivo: d.motivo, resultados: [] };
@@ -105,60 +125,98 @@
         motivo: "El paciente, la atención o el formulario cambió desde la vista previa. No se escribió nada.",
         resultados: [],
       };
-    var porClave = {};
-    perfil.campos.forEach(function (c) {
-      porClave[c.clave] = c;
-    });
-    var auto = document.querySelector(perfil.autoguardado.selector);
-    var antes = auto ? auto.getAttribute(perfil.autoguardado.atributo) : null;
+    var auto = unico(perfil.autoguardado.selector);
     var resultados = [];
-    var escritos = 0;
-    for (var i = 0; i < req.cambios.length; i++) {
-      var cam = req.cambios[i];
-      var c = porClave[cam.clave];
-      if (!mismaIdentidad(req.esperado) || faltantes().length) {
-        return { ok: false, motivo: "El paciente, el formulario o su estructura cambió durante el llenado. Se detuvo.", resultados: resultados };
-      }
-      var el = c && campo(c);
-      if (!el) return { ok: false, motivo: "No se encontró el campo «" + (c ? c.etiqueta : cam.clave) + "». Se detuvo.", resultados: resultados };
-      if (el.value !== cam.valorAnterior) {
-        resultados.push({ clave: cam.clave, estado: "cambiado" });
-        return {
-          ok: false,
-          motivo: "«" + c.etiqueta + "» cambió desde la vista previa. No se sobrescribió; vuelve a revisar.",
-          resultados: resultados,
-        };
-      }
-      escribir(el, cam.valorNuevo);
-      await espera(200);
-      if (!aceptado(el, cam.valorNuevo)) {
-        // Se devuelve el valor anterior para no dejar un dato a medias.
-        escribir(el, cam.valorAnterior);
-        resultados.push({ clave: cam.clave, estado: "rechazado" });
-        return {
-          ok: false,
-          motivo: "La ficha no aceptó el valor de «" + c.etiqueta + "» (por ejemplo, por su largo). Se restauró el texto anterior y se detuvo.",
-          resultados: resultados,
-        };
-      }
-      resultados.push({ clave: cam.clave, estado: "escrito" });
-      escritos++;
+    var iniciado = false;
+    function detener(motivo) {
+      var aviso = iniciado ? " Puede haber cambios parciales o autoguardados. Revisa la ficha." : " No se escribió nada.";
+      return { ok: false, motivo: motivo + aviso, resultados: resultados };
     }
-    // ¿La ficha guardó un borrador automático? Se espera hasta 6 segundos.
-    var autoguardado = { detectado: false, texto: null };
-    if (escritos && auto) {
-      var limite = Date.now() + 6000;
-      while (Date.now() < limite) {
-        await espera(200);
-        if (auto.getAttribute(perfil.autoguardado.atributo) !== antes && auto.getAttribute(perfil.autoguardado.atributo)) {
-          autoguardado = { detectado: true, texto: auto.textContent.trim() };
-          break;
+
+    var plan = [];
+    for (var cam of req.cambios) {
+      var campoPerfil = perfil.campos.find((c) => c.clave === cam.clave);
+      if (!campoPerfil || plan.some((p) => p.campo === campoPerfil)) return detener("La selección de campos cambió.");
+      plan.push({ campo: campoPerfil, el: campo(campoPerfil), cambio: cam, escrito: false, confirmado: false });
+    }
+    if (!plan.length) return detener("No hay campos seleccionados.");
+
+    // Comprobar todo el lote antes del primer cambio y después de cada espera.
+    // Una edición ajena, incluso en un campo ya escrito, impide seguir o restaurar.
+    function revisar(activo = true) {
+      if (!activo || !Number.isFinite(req.venceMs) || Date.now() >= req.venceMs) return "El envío dejó de estar disponible.";
+      if (!mismaIdentidad(req.esperado) || huella() !== req.huella)
+        return "Cambió el paciente, la atención o la estructura de la ficha durante el llenado.";
+      for (var p of plan) {
+        var el = p.el;
+        var titulo = "«" + p.campo.etiqueta + "»";
+        if (el.matches(":disabled") || el.readOnly || el.closest("[hidden], [inert]"))
+          return "No se puede editar " + titulo + ".";
+        if (el.value !== (p.escrito ? p.cambio.valorNuevo : p.cambio.valorAnterior))
+          return "El texto de " + titulo + " cambió. Se conservó la edición.";
+        if (p.confirmado && !aceptado(el, p.cambio.valorNuevo)) return "La ficha dejó de aceptar " + titulo + ".";
+        var limite = Number(el.getAttribute(perfil.formulario.limite));
+        var largo = p.cambio.valorNuevo.length;
+        if (!p.escrito && ((limite > 0 && largo > limite) || (el.maxLength >= 0 && largo > el.maxLength)))
+          return "La ficha no aceptó el valor de " + titulo + " porque supera el largo permitido.";
+      }
+      return null;
+    }
+
+    var antes;
+    for (var paso of plan) {
+      var error = revisar(await vigente(req));
+      if (error) return detener(error);
+      // Solo un guardado posterior al último cambio puede respaldar el lote.
+      antes = auto.getAttribute(perfil.autoguardado.atributo);
+      iniciado = true;
+      paso.escrito = true;
+      escribir(paso.el, paso.cambio.valorNuevo);
+      await espera(200);
+      error = revisar();
+      if (error) return detener(error);
+      if (!aceptado(paso.el, paso.cambio.valorNuevo)) {
+        error = revisar(await vigente(req));
+        if (error) return detener(error);
+        // Restaurar solo el valor rechazado si sigue intacto en la misma atención.
+        if (!aceptado(paso.el, paso.cambio.valorNuevo)) {
+          paso.escrito = false;
+          escribir(paso.el, paso.cambio.valorAnterior);
+          resultados.push({ clave: paso.cambio.clave, estado: "rechazado" });
+          await espera(200);
+          error = revisar();
+          if (error) return detener(error);
+          var aviso = aceptado(paso.el, paso.cambio.valorAnterior)
+            ? "Se restauró el texto anterior."
+            : "No se pudo confirmar la restauración del texto anterior.";
+          return detener("La ficha no aceptó el valor de «" + paso.campo.etiqueta + "». " + aviso);
         }
       }
+      paso.confirmado = true;
+      resultados.push({ clave: paso.cambio.clave, estado: "escrito" });
     }
-    return { ok: true, resultados: resultados, autoguardado: autoguardado };
+
+    // Esperar hasta 6 s, sin atribuir el guardado a otra atención o a otros valores.
+    var limite = Date.now() + 6000;
+    while (Date.now() < limite) {
+      await espera(200);
+      error = revisar();
+      if (error) return detener(error);
+      var marca = auto.getAttribute(perfil.autoguardado.atributo);
+      if (marca && marca !== antes) break;
+    }
+    error = revisar(await vigente(req));
+    if (error) return detener(error);
+    var final = auto.getAttribute(perfil.autoguardado.atributo);
+    var guardado = Boolean(final && final !== antes);
+    return {
+      ok: true,
+      resultados: resultados,
+      autoguardado: { detectado: guardado },
+    };
   }
 
+  var completando = false;
   chrome.runtime.onMessage.addListener(function (msg, sender, responder) {
     if (sender.id !== chrome.runtime.id || sender.tab) return false;
     if (msg && msg.tipo === "aa:detectar") {
@@ -166,8 +224,13 @@
       return false;
     }
     if (msg && msg.tipo === "aa:completar") {
-      completar(msg).then(responder, function () {
-        responder({ ok: false, motivo: "Error inesperado al completar. Se detuvo.", resultados: [] });
+      if (completando) {
+        responder({ ok: false, motivo: "Ya se está completando esta ficha. Espera y vuelve a revisarla.", resultados: [] });
+        return false;
+      }
+      completando = true;
+      completar(msg).finally(() => { completando = false; }).then(responder, function () {
+        responder({ ok: false, motivo: "Se detuvo el llenado. Puede haber cambios parciales. Revisa la ficha.", resultados: [] });
       });
       return true;
     }

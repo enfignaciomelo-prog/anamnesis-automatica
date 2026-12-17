@@ -548,21 +548,23 @@ function Draft({
 }
 
 /**
- * Conector Rayen (prototipo): entrega la anamnesis FINALIZADA a la extensión del
- * navegador por mensajes de la misma página. La extensión muestra una vista
- * previa en la ficha y nunca guarda ni firma.
+ * El puente de la extensión solicita el contenido al servidor. Ningún valor
+ * clínico viaja en los mensajes de la página.
  */
-function RayenTransfer({ id }: { id: string }) {
+function RayenTransfer({ id, sessionMark }: { id: string; sessionMark: string }) {
   const [present, setPresent] = useState<boolean | null>(null);
   const [state, setState] = useState<{ kind: "idle" | "sending" | "ok" | "error"; msg?: string }>({ kind: "idle" });
+  const request = useRef<string | null>(null);
   useEffect(() => {
     const onMsg = (e: MessageEvent) => {
       if (e.source !== window || e.origin !== location.origin) return;
-      const d = e.data as { fuente?: string; tipo?: string; mensaje?: string };
+      const d = e.data as { fuente?: string; tipo?: string; mensaje?: string; protocolo?: number; solicitud?: string };
       if (d?.fuente !== "aa-extension") return;
-      if (d.tipo === "aa:extension-presente") setPresent(true);
+      if (d.tipo === "aa:extension-presente") setPresent(d.protocolo === 2);
+      if (!request.current || d.solicitud !== request.current) return;
       if (d.tipo === "aa:traspaso-recibido") setState({ kind: "ok" });
       if (d.tipo === "aa:traspaso-error") setState({ kind: "error", msg: d.mensaje });
+      if (d.tipo === "aa:traspaso-retirado") setState({ kind: "idle" });
     };
     window.addEventListener("message", onMsg);
     window.postMessage({ fuente: "aa-app", tipo: "aa:hay-extension" }, location.origin);
@@ -572,15 +574,15 @@ function RayenTransfer({ id }: { id: string }) {
       clearTimeout(t);
     };
   }, []);
-  const send = async () => {
+  const send = () => {
+    const solicitud = crypto.randomUUID();
+    request.current = solicitud;
     setState({ kind: "sending" });
-    try {
-      const traspaso = await api.transfer(id);
-      window.postMessage({ fuente: "aa-app", tipo: "aa:traspaso", traspaso }, location.origin);
-      setTimeout(() => setState((s) => (s.kind === "sending" ? { kind: "error", msg: "La extensión no respondió." } : s)), 3000);
-    } catch (e) {
-      setState({ kind: "error", msg: e instanceof Error ? e.message : "No se pudo preparar el envío." });
-    }
+    window.postMessage({ fuente: "aa-app", tipo: "aa:traspaso", id, sessionMark, solicitud }, location.origin);
+    setTimeout(() => {
+      if (request.current === solicitud)
+        setState((s) => (s.kind === "sending" ? { kind: "error", msg: "La extensión no respondió." } : s));
+    }, 12000);
   };
   return (
     <section className="rayen" aria-labelledby="rayen-t">
@@ -592,7 +594,7 @@ function RayenTransfer({ id }: { id: string }) {
       </p>
       {present === false && (
         <p className="banner small">
-          No se detectó la extensión en este navegador. <a href="/extension/">Ver cómo instalarla</a>.
+          Instala o actualiza la extensión y recarga esta página. <a href="/extension/">Ver instrucciones</a>.
         </p>
       )}
       <button className="btn" onClick={send} disabled={!present || state.kind === "sending"}>
@@ -600,7 +602,8 @@ function RayenTransfer({ id }: { id: string }) {
       </button>
       {state.kind === "ok" && (
         <p className="ok small" role="status">
-          Lista en la extensión por 60 minutos (o hasta las 23:59). Abre la ficha y toca el ícono de la extensión.
+          Lista en la extensión mientras tu sesión siga activa, hasta 60 minutos o las 23:59. Mantén abierta esta pestaña
+          y abre el simulador en otra pestaña de la misma ventana.
         </p>
       )}
       {state.kind === "error" && (
@@ -937,7 +940,7 @@ function Review({
               </a>
             )}
           </div>
-          <RayenTransfer id={snap.id} />
+          <RayenTransfer key={snap.id} id={snap.id} sessionMark={session.sessionMark} />
         </>
       ) : (
         <>

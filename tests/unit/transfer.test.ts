@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { runInNewContext } from "node:vm";
 import { nextDailyCutoff } from "../../shared/cutoff";
-import type { InterviewSnapshot, TransferPayload } from "../../shared/types";
+import type { InterviewSnapshot, SessionInfo, TransferPayload } from "../../shared/types";
 import { type App, createApp } from "../../server/app";
 import { loadConfig } from "../../server/config";
 import { setLogSink } from "../../server/log";
@@ -66,6 +66,7 @@ describe("traspaso a la extensión de la ficha clínica", () => {
     const a = await client("demo-a");
     const { id, before } = await finalized(a);
     assert.equal(before.status, 409, "sin finalizar no hay traspaso");
+    assert.equal((await a("PATCH", "/api/settings", { idleMinutes: 5 })).status, 200);
     const { status, body } = await a<TransferPayload>("GET", `/api/interviews/${id}/traspaso`);
     assert.equal(status, 200);
     assert.equal(body.kind, "anamnesis-automatica/traspaso");
@@ -75,9 +76,14 @@ describe("traspaso a la extensión de la ficha clínica", () => {
     assert.ok(body.fields.some((f) => f.notReported && f.value === "No referido"));
     const json = JSON.stringify(body);
     assert.ok(!json.includes('"evidence"') && !json.includes('"segments"') && !json.includes('"quote"'));
-    // Vence a los 60 minutos o en el corte diario, lo que ocurra primero.
+    // La inactividad puede acortar el plazo. La sesión no se renueva al verificarla.
     const exp = Date.parse(body.expiresAt);
-    assert.ok(exp <= Date.now() + 60 * 60_000 + 1000 && exp <= nextDailyCutoff(Date.now()));
+    const session = (await a<SessionInfo>("GET", "/api/session")).body;
+    assert.ok(exp <= Date.now() + 5 * 60_000 + 1000 && exp <= nextDailyCutoff(Date.now()));
+    assert.equal(exp, Date.parse(session.expiresAt));
+    assert.ok(body.sessionMark && body.sessionMark === session.sessionMark);
+    const otherLogin = await client("demo-a");
+    assert.notEqual(body.sessionMark, (await otherLogin<SessionInfo>("GET", "/api/session")).body.sessionMark);
     assert.ok(!logs.join("\n").includes("DEMO-TRASPASO"), "sin contenido clínico en registros");
   });
 
@@ -131,6 +137,7 @@ describe("extensión: propuestas por perfil de formulario", () => {
 
   it("permisos mínimos: sin cookies, pestañas, scripting ni sitios ajenos", () => {
     const m = JSON.parse(readFileSync("extension/manifest.json", "utf8"));
+    assert.equal(m.incognito, "split");
     assert.deepEqual([...m.permissions].sort(), ["alarms", "sidePanel", "storage"]);
     for (const h of m.host_permissions) assert.match(h, /^(https:\/\/anamnesis-automatica\.onrender\.com|http:\/\/localhost)\/\*$/);
   });

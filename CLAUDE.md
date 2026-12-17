@@ -146,12 +146,14 @@ borrador de anamnesis según la plantilla seleccionada.
 - **Escucha:** pertenece a la sesión que la inició o reanudó; solo esa sesión
   queda exenta del bloqueo por inactividad y solo su cierre, vencimiento o
   revocación pausa la escucha (no la de una sesión observadora).
-- **Conector a la ficha (prototipo):** extensión MV3 con permisos `storage`,
-  `sidePanel`, `alarms` y solo el dominio de la app; traspaso solo de anamnesis
-  finalizadas, en `chrome.storage.session` con vencimiento (60 min o 23:59);
-  selectores verificables por perfil; nunca guarda, firma ni envía formularios.
 - **TLS PostgreSQL:** en producción, verificado con `DATABASE_CA_CERT`; prohibido
   `rejectUnauthorized:false`, `DATABASE_SSL=disable` y `sslmode` sin verificación.
+- **Conector a la ficha (prototipo)**. La extensión MV3 solo opera sobre el
+  simulador con datos ficticios en la pestaña activa de la misma ventana.
+  Usa `storage`, `sidePanel` y `alarms`. Guarda únicamente la referencia al
+  documento en `chrome.storage.session`. Verifica la sesión antes de cada
+  escritura, respeta la confirmación del profesional y nunca guarda ni firma.
+  Separa la navegación normal y privada. Ver `docs/CONECTOR_RAYEN.md`.
 
 ## Orden de trabajo vigente
 

@@ -9,13 +9,18 @@ Una extensión para Chrome o Edge de computador (carpeta `extension/`) que toma 
 en Anamnesis Automática y la escribe en el formulario de la ficha clínica, con vista previa y confirmación.
 
 1. En la app, en una anamnesis finalizada, «Enviar a la extensión» (pestaña Finalizar).
-2. En la ficha del paciente, el ícono de la extensión abre un panel lateral.
+2. Mantén abierta la app. En otra pestaña de **la misma ventana**, activa el simulador y abre el panel lateral con el ícono de la extensión.
 3. El panel muestra paciente, RUT, atención y formulario detectados. El profesional confirma que la
    anamnesis corresponde a ese paciente; sin esa confirmación el botón queda deshabilitado.
 4. Para cada campo de la ficha: texto actual y texto propuesto. Un campo con texto distinto solo se
    reemplaza si el profesional lo marca. Lo «No referido» no se escribe, salvo que se pida.
 5. «Completar en Rayen» escribe solo lo marcado, verifica cada valor y se detiene. **Nunca presiona
-   Guardar, Firmar ni Finalizar**: eso lo hace el profesional.
+   Guardar, Firmar ni Finalizar**. Esas decisiones quedan a cargo del profesional.
+
+**Si el llenado se interrumpe**, revisa la ficha. El sistema puede haber guardado un borrador
+desde el primer cambio. Cerrar el panel o descartar el envío no deshace cambios en el simulador.
+Las entrevistas no contienen una identidad clínica verificada contra Rayen. La correspondencia
+inicial con el paciente y la atención la confirma el profesional.
 
 ## Reglas que cumple (y cómo se prueba)
 
@@ -28,23 +33,40 @@ en Anamnesis Automática y la escribe en el formulario de la ficha clínica, con
 | Solo datos revisados y con respaldo | El traspaso solo existe para anamnesis finalizadas (revisión y declaración del profesional); valores confirmados, sin propuestas pendientes ni transcripción | Unitarias |
 | Sin puntajes, diagnósticos ni clasificaciones inventadas | Solo se copia el texto final de la anamnesis; varios campos hacia uno se unen con su etiqueta | Unitarias |
 | Selectores verificables, no coordenadas | `extension/perfiles.js` (id, name, data-*) | Unitaria (busca coordenadas y clics) |
-| Detenerse si cambia paciente, formulario o estructura | Huella y re-verificación antes de cada campo | E2E (cambio de paciente y de estructura) |
-| Validar que la ficha aceptó cada valor | Valor leído de vuelta, sin `aria-invalid` y registrado por la página; si no, se restaura el anterior y se detiene | E2E (largo máximo) |
+| Evitar errores previsibles antes de empezar | Verifica controles únicos, pertenencia al formulario, posibilidad de editar, textos previos y largos de todos los campos marcados | E2E con campo duplicado, protegido y demasiado largo |
+| Detenerse ante cambios | Revalida sesión, pestaña, paciente, atención, formulario, nodos y valores durante el llenado y antes de informar éxito | E2E con cambio de paciente, atención, cuenta y edición simultánea |
+| Validar cada valor | Comprueba valor, estado de validación y registro por la página. Solo intenta restaurar un valor rechazado si sigue intacto en la misma atención | E2E con rechazo dinámico y corrección manual |
 | Verificar guardado automático | Espera hasta 6 s un cambio del indicador de borrador; si no lo ve, avisa que hay que guardar a mano | E2E |
 | Nunca guardar, firmar ni finalizar | El código no hace clics ni envía formularios; el simulador cuenta clics | E2E (contadores en 0) + unitaria |
 | No capturar contraseñas, cookies ni tokens | Sin permiso `cookies`, `webRequest`, `tabs` ni `scripting`; los scripts leen solo los selectores del perfil | Unitaria (permisos) |
 | Permisos solo para los dominios necesarios | `host_permissions`: el sitio de la app (y `localhost` solo en pruebas; el ZIP publicado lo quita) | Unitaria |
 | Sin información clínica en registros | La extensión no escribe en la consola; el servidor registra solo conteos | Unitaria (servidor) |
 
-**Retención en la extensión:** la anamnesis se guarda solo en `chrome.storage.session` (memoria, inaccesible
-para scripts de páginas) y se borra a los 60 minutos, a las 23:59 (corte diario), al cerrar el navegador o
-apenas se completa la ficha.
+## Vigencia y privacidad
+
+La versión 0.2 requiere actualizar la extensión y recargar la app. El puente pide los datos
+directamente al servidor. Los valores permanecen en la memoria aislada de la pestaña de origen
+y se usan en el panel y la ficha durante el traspaso. En `chrome.storage.session` solo hay una
+referencia temporal al envío y al documento. No hay contenido clínico en el almacenamiento de la
+extensión ni en los mensajes públicos de la página.
+
+- El envío caduca al primero de estos límites, 60 minutos, las 23:59 de Santiago o el vencimiento
+  de sesión calculado al emitirlo. Una nueva actividad no prolonga el envío.
+- El puente compara una referencia opaca de sesión con `GET /api/session` al preparar la vista,
+  cada 15 segundos con el panel abierto y durante el llenado. No renueva la inactividad. Si no
+  puede verificar la sesión, retira el envío. La referencia por sí sola no da acceso al servidor.
+- Completar, descartar, salir de la sesión, recargar, cerrar o mover a otra ventana la pestaña de
+  origen retira el envío. Se exige otra confirmación al cambiar de ficha o recibir otro envío.
+  Una respuesta tardía no puede sustituir el último envío ni descartarlo.
+- El modo privado usa `incognito: split` con referencia y alarma propias. Hay que permitir su uso
+  en los detalles de la extensión y abrir la app y el simulador dentro de la misma ventana privada.
+  No se necesitan permisos adicionales sobre sitios, cookies ni el historial.
 
 ## Piezas
 
 - `extension/manifest.json`: Manifest V3, permisos `storage`, `sidePanel`, `alarms`.
-- `extension/puente.js`: en la app; recibe la anamnesis de la propia página (mismo origen).
-- `extension/background.js`: valida el origen y el formato; guarda en memoria con vencimiento.
+- `extension/puente.js` consulta al servidor desde la app y comprueba la sesión.
+- `extension/background.js` verifica origen, documento y destino, coordina envíos y aplica el vencimiento.
 - `extension/ficha.js` + `extension/perfiles.js`: en la ficha; reconocen, verifican y escriben.
 - `extension/panel.html|js|css`: panel lateral con la vista previa.
 - `GET /api/interviews/:id/traspaso` (servidor): solo anamnesis finalizadas del propio profesional.
@@ -73,11 +95,12 @@ Búsqueda en fuentes públicas (02-12-2026):
 
 ## Qué falta para usarlo con Rayen real
 
-1. Autorización de TI del CESFAM y, de ser posible, de Saydex/Rayen. Validación con el área legal
+1. Autorización de TI del CESFAM y de Saydex/Rayen. Validación con el área legal
    (Ley 20.584, 19.628 y 21.719).
 2. Un ambiente de pruebas de Rayen sin pacientes reales para registrar el **perfil real**: selectores de
    paciente, RUT, atención, tipo de formulario, campos, indicador de guardado y criterios de aceptación.
-3. Agregar el dominio de Rayen a `host_permissions` y a los scripts de la ficha (solo ese dominio).
+3. Adaptar y revisar la política de orígenes y los permisos para el entorno autorizado. Hoy el
+   servicio de la extensión admite únicamente el simulador en el origen exacto de la app.
 4. Confirmar que los equipos del CESFAM permiten instalar extensiones (o distribuirla por política de TI).
 5. Prueba en Chrome y Edge instalados (las pruebas automáticas son emulación en Chromium).
 
@@ -85,5 +108,7 @@ Búsqueda en fuentes públicas (02-12-2026):
 
 - `npm test`: traspaso (solo finalizadas, dueño, sin transcripción ni respaldos, vencimiento), propuestas
   por perfil, permisos mínimos y ausencia de clics o coordenadas.
-- `npm run test:e2e:extension`: carga la extensión real en Chromium y recorre el flujo completo con el
-  simulador, más los casos de detención.
+- `npm run test:e2e:extension` carga la extensión en Chromium y recorre el flujo con el simulador.
+  Incluye descarte con el panel abierto, envíos simultáneos, cierre entre pestañas, cambio de cuenta,
+  vencimiento abreviado y revocación simulada durante la escritura. El panel se abre como página de
+  extensión en la prueba. Queda comprobar el panel lateral en Chrome y Edge instalados.
