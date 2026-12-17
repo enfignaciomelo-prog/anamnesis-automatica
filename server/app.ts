@@ -98,10 +98,17 @@ export function createApp(config: Config, deps: AppDeps = {}): App {
   const markKey = config.auth?.secret ?? randomBytes(32);
   const sessionMark = (a: Authed) =>
     createHmac("sha256", markKey).update("aa:traspaso:v1:").update(a.session.sessionId).digest("base64url");
-  const service = new InterviewService(store, config, deps.connectDeepgram, {
+  const service: InterviewService = new InterviewService(store, config, deps.connectDeepgram, {
     provider: deps.fillProvider,
-    // El resultado solo se aplica si la sesión que lo pidió sigue vigente y antes de su corte diario.
-    sessionLive: async (s) => now() < nextDailyCutoff(s.createdAt) && (await gate.isActive(s.sessionId)),
+    // La respuesta del proveedor no cuenta como actividad. Puede llegar sin un
+    // canal abierto o después del corte mientras se consulta la base de datos.
+    sessionLive: async (s) => {
+      const [p, last] = await Promise.all([store.getProfessional(s.user.id), store.getActivity(s.sessionId)]);
+      if (!p || !(await gate.isActive(s.sessionId))) return false;
+      const t = now();
+      return t < nextDailyCutoff(s.createdAt) &&
+        (service.isListeningSession(s.sessionId) || t - (last ?? s.createdAt) <= p.idleMinutes * 60_000);
+    },
   });
 
   // ---- Canales en vivo ligados a su sesión ----
@@ -491,17 +498,33 @@ export function createApp(config: Config, deps: AppDeps = {}): App {
           }
           if (sub === "speakers")
             return sendJson(res, 200, await service.setRole(p.id, id, Number(body.speaker), body.role as SpeakerRole));
+          const expected = body.editVersion;
+          const proposal = body.proposalVersion;
+          if (proposal !== undefined && typeof proposal !== "string")
+            throw new HttpError(400, "propuesta_invalida", "La versión de la propuesta no es válida.");
+          if (expected !== undefined && typeof expected !== "string")
+            throw new HttpError(400, "edicion_invalida", "La versión del campo no es válida.");
           if (sub === "fields" && parts[4] && parts[5] === "confirm") {
-            const value = typeof body.value === "string" ? body.value : null;
-            return sendJson(res, 200, await service.confirmField(p.id, id, parts[4], value));
+            if (body.value !== null && typeof body.value !== "string")
+              throw new HttpError(400, "texto_invalido", "Indica el texto que revisaste.");
+            return sendJson(res, 200, await service.confirmField(p.id, id, parts[4], body.value, expected, proposal));
           }
           if (sub === "fields" && parts[4] && parts[5] === "draft") {
             if (typeof body.value !== "string") throw new HttpError(400, "texto_invalido", "Falta el texto.");
-            return sendJson(res, 200, await service.saveDraft(p.id, id, parts[4], body.value));
+            return sendJson(res, 200, await service.saveDraft(p.id, id, parts[4], body.value, expected));
+          }
+          if (sub === "fields" && parts[4] && parts[5] === "discard-draft") {
+            if (typeof body.expectedDraft !== "string")
+              throw new HttpError(400, "falta_borrador", "Falta la versión del borrador que revisaste.");
+            return sendJson(res, 200, await service.discardDraft(p.id, id, parts[4], body.expectedDraft, expected));
           }
           if (sub === "fields" && parts[4] && parts[5] === "no-referido")
-            return sendJson(res, 200, await service.markNotReported(p.id, id, parts[4]));
-          if (sub === "finalize") return sendJson(res, 200, await service.finalize(p.id, id, body.attested === true));
+            return sendJson(res, 200, await service.markNotReported(p.id, id, parts[4], expected, proposal));
+          if (sub === "finalize") {
+            if (body.reviewedAt !== undefined && typeof body.reviewedAt !== "string")
+              throw new HttpError(400, "revision_invalida", "La versión revisada no es válida.");
+            return sendJson(res, 200, await service.finalize(p.id, id, body.attested === true, body.reviewedAt));
+          }
         }
         if (sub === "traspaso" && m === "GET") {
           // Conector Rayen (prototipo): solo anamnesis finalizadas, sin transcripción ni respaldos.

@@ -10,6 +10,7 @@ corrección manual que se conserva.
 import os
 import sys
 from playwright.sync_api import expect, sync_playwright
+from review_flow import review_flow
 
 BASE = os.environ.get("BASE_URL", "http://localhost:4175")
 SHOTS = os.environ.get("SHOTS_DIR", "/tmp/aa-e2e")
@@ -51,6 +52,7 @@ def main() -> int:
         page.get_by_role("tab", name="Finalizar").click()
         expect(page.get_by_text("requieren revisión", exact=False).first).to_be_visible()
         ctx.close()
+        review_flow(browser, BASE, SHOTS)
         browser.close()
     print("E2E OK: llenado asistido con proveedor simulado (emulación Chromium tamaño iPhone, no Safari real)")
     return 0

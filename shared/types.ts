@@ -109,6 +109,8 @@ export type ReviewReason =
   | "incertidumbre"
   | "acompanante"
   | "hablante_sin_asignar"
+  | "cambio_hablante"
+  | "borrador_pendiente"
   | "nueva_informacion";
 
 export interface Evidence {
@@ -137,6 +139,10 @@ export type FieldStatus = "no_referido" | "propuesto" | "requiere_revision" | "c
 
 export interface FieldState {
   fieldId: FieldId;
+  /** Permite detectar si otra pantalla modificó la edición manual. */
+  editVersion: string;
+  /** Cambios de propuesta o respaldo desde que se mostró el campo. */
+  proposalVersion: string;
   status: FieldStatus;
   /** Texto propuesto a partir de la transcripción (si no hay texto del profesional). */
   proposedValue: string | null;
@@ -242,6 +248,8 @@ export const REASON_LABEL: Record<ReviewReason, string> = {
   incertidumbre: "La respuesta expresa duda",
   acompanante: "Lo dijo un acompañante, no el paciente",
   hablante_sin_asignar: "Falta indicar quién habla",
+  cambio_hablante: "Cambió quién dijo este dato. Comprueba el texto y vuelve a confirmarlo",
+  borrador_pendiente: "Hay una edición sin confirmar",
   nueva_informacion: "Hay información nueva después de tu confirmación",
 };
 

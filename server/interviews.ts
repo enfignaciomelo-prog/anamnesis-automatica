@@ -25,7 +25,7 @@ import { DEMO_SCRIPT } from "./demo/script";
 import { InvalidFillResponse, transcriptHash, validateFill } from "./extraction/claudeFill";
 import { extractDemo } from "./extraction/demoExtractor";
 import { type FillProvider, FillProviderError } from "./extraction/fillProvider";
-import { computeFields } from "./extraction/merge";
+import { computeFields, editVersion, type ProfessionalFieldState } from "./extraction/merge";
 import { HttpError } from "./http";
 import { logError, logEvent } from "./log";
 import type { InterviewFilter, InterviewRecord, Store } from "./store";
@@ -51,6 +51,18 @@ interface PendingFill {
 const ROLES: SpeakerRole[] = ["profesional", "paciente", "acompanante", "sin_asignar"];
 const MAX_TEXT = 5000;
 
+/** Conserva el vínculo con los hablantes aunque se sustituya o retire el resultado de Claude. */
+function reviewedSpeakers(r: InterviewRecord, items: FieldState["items"]) {
+  const ids = new Set<string>();
+  for (const item of items) {
+    for (const e of item.evidence) {
+      ids.add(e.segmentId);
+      if (e.context) ids.add(e.context.segmentId);
+    }
+  }
+  return [...new Set(r.segments.filter((s) => ids.has(s.id)).map((s) => s.speaker))];
+}
+
 export class InterviewService {
   private finishing = new Set<string>();
   private sources = new Map<string, TranscriptionSource>();
@@ -59,6 +71,7 @@ export class InterviewService {
   /** Entrevistas activas en este proceso. */
   private live = new Map<string, InterviewRecord>();
   private writes = new Map<string, Promise<unknown>>();
+  private reviews = new Map<string, Promise<void>>();
   /** Sesión que inició o reanudó la escucha de cada entrevista (dueña del micrófono). */
   private listeners = new Map<string, AuthSession>();
   /** Solicitudes de llenado en curso (una por entrevista). */
@@ -82,6 +95,8 @@ export class InterviewService {
       return cached;
     }
     const r = await this.store.getInterview(ownerId, id);
+    // Otra pestaña puede haber abierto la entrevista mientras se leía de disco.
+    if (this.live.has(id)) return this.get(ownerId, id);
     if (!r) throw notFound();
     if (r.status === "escuchando" && this.usesDeepgram(r)) {
       // El proceso anterior pudo terminar sin cerrar la captura.
@@ -97,7 +112,36 @@ export class InterviewService {
   }
 
   private releaseIfIdle(id: string) {
-    if (!this.sources.has(id) && !this.fills.has(id) && !(this.subscribers.get(id)?.size ?? 0)) this.live.delete(id);
+    if (!this.sources.has(id) && !this.fills.has(id) && !this.reviews.has(id) && !this.subscribers.get(id)?.size)
+      this.live.delete(id);
+  }
+
+  /** El turno incluye la lectura de la versión y la publicación de la escritura.
+   * También lo usa el sincronizador antes de abrir su transacción SQL. */
+  async withRevision<T>(id: string, action: () => Promise<T>) {
+    const previous = this.reviews.get(id);
+    let release!: () => void;
+    const turn = new Promise<void>((done) => { release = done; });
+    this.reviews.set(id, turn);
+    try {
+      await previous;
+      return await action();
+    } finally {
+      if (this.reviews.get(id) === turn) {
+        this.reviews.delete(id);
+        this.releaseIfIdle(id);
+      }
+      release();
+    }
+  }
+
+  private review<T>(ownerId: string, id: string, action: (r: InterviewRecord) => Promise<T>) {
+    return this.withRevision(id, async () => {
+      const r = await this.get(ownerId, id);
+      this.requireEditable(r);
+      this.retain(r);
+      return action(r);
+    });
   }
 
   /** Escribe en orden; el resultado indica si el servidor confirmó el guardado. */
@@ -112,11 +156,14 @@ export class InterviewService {
   }
 
   private async commit(r: InterviewRecord) {
-    r.lastActivity = Date.now();
+    const previous = r.lastActivity;
+    const revision = Math.max(previous + 1, Date.now());
+    r.lastActivity = revision;
     let ok: boolean;
     try {
       ok = await this.persist(r);
     } catch (err) {
+      if (r.lastActivity === revision) r.lastActivity = previous;
       logError("interview_save", err);
       throw new HttpError(503, "error_guardado", "No se pudo guardar en el servidor. Intenta de nuevo.");
     }
@@ -181,41 +228,41 @@ export class InterviewService {
   /**
    * Solicita propuestas a partir de los segmentos definitivos y la versión de
    * plantilla guardada. El resultado queda ligado a la entrevista, a la versión
-   * de la transcripción y a la sesión que lo pidió; si alguna cambia o termina
-   * antes de la respuesta, se descarta.
+   * de la transcripción, a los roles y a la sesión que lo pidió. Si algo
+   * cambia antes de aplicar la respuesta, se descarta.
    */
   async requestFill(ownerId: string, id: string, session: AuthSession) {
     const provider = this.fillOptions.provider;
     if (!provider) throw new HttpError(404, "llenado_inactivo", "El llenado con Claude no está activado en este servidor.");
-    const r = await this.get(ownerId, id);
-    this.requireEditable(r);
-    if (r.status !== "pausada" && r.status !== "detenida")
-      throw new HttpError(409, "estado_invalido", "Pausa o detén la escucha antes de completar con Claude.");
-    if (!r.segments.length) throw new HttpError(409, "sin_transcripcion", "Aún no hay transcripción para completar.");
-    if (this.fills.has(r.id))
-      throw new HttpError(409, "llenado_en_curso", "Ya hay una solicitud a Claude en curso para esta entrevista.");
+    return this.review(ownerId, id, async (r) => {
+      if (r.status !== "pausada" && r.status !== "detenida")
+        throw new HttpError(409, "estado_invalido", "Pausa o detén la escucha antes de completar con Claude.");
+      if (!r.segments.length) throw new HttpError(409, "sin_transcripcion", "Aún no hay transcripción para completar.");
+      if (this.fills.has(r.id))
+        throw new HttpError(409, "llenado_en_curso", "Ya hay una solicitud a Claude en curso para esta entrevista.");
 
-    const requestId = randomUUID();
-    const input = {
-      template: structuredClone(r.template),
-      segments: structuredClone(r.segments),
-      roles: { ...r.speakerRoles },
-    };
-    const version = { hash: transcriptHash(input.segments), count: input.segments.length, template: r.template.version };
-    const pending: PendingFill = { requestId, session, controller: new AbortController() };
-    this.fills.set(r.id, pending);
-    this.retain(r);
-    r.ai = { status: "pendiente", requestId, requestedAt: Date.now(), message: null, result: r.ai?.result ?? null };
-    try {
-      await this.commit(r);
-    } catch (e) {
-      this.fills.delete(r.id);
-      this.releaseIfIdle(r.id);
-      throw e;
-    }
-    logEvent("ai_fill_requested", { segments: version.count });
-    void this.runFill(ownerId, r.id, provider, input, version, pending);
-    return this.snapshot(r);
+      const requestId = randomUUID();
+      const input = {
+        template: structuredClone(r.template),
+        segments: structuredClone(r.segments),
+        roles: { ...r.speakerRoles },
+      };
+      const version = { hash: transcriptHash(input.segments), count: input.segments.length, template: r.template.version };
+      const pending: PendingFill = { requestId, session, controller: new AbortController() };
+      this.fills.set(r.id, pending);
+      r.ai = { status: "pendiente", requestId, requestedAt: Date.now(), message: null, result: r.ai?.result ?? null };
+      try {
+        await this.commit(r);
+      } catch (e) {
+        if (this.fills.get(r.id) === pending) this.fills.delete(r.id);
+        throw e;
+      }
+      // El guardado inicial pudo coincidir con una cancelación o una nueva solicitud.
+      if (this.fills.get(r.id) !== pending) return this.read(ownerId, id);
+      logEvent("ai_fill_requested", { segments: version.count });
+      void this.runFill(ownerId, r.id, provider, input, version, pending);
+      return this.snapshot(r);
+    });
   }
 
   private async runFill(
@@ -239,18 +286,20 @@ export class InterviewService {
       logEvent("ai_fill_failed", { code: e instanceof FillProviderError ? e.code : "desconocido" });
     }
 
-    // Solo la solicitud vigente puede escribir (no una cancelada o reemplazada).
-    if (this.fills.get(id)?.requestId !== pending.requestId) {
-      logEvent("ai_fill_discarded", { reason: "reemplazada" });
-      return;
-    }
-    this.fills.delete(id);
-    let r: InterviewRecord | undefined;
+    // La verificación de sesión puede esperar a PostgreSQL. Durante esa espera
+    // la solicitud sigue siendo cancelable y no se permite iniciar otra.
+    if (this.fills.get(id) !== pending) return;
+    let live = false;
     try {
-      r = this.live.get(id) ?? (await this.store.getInterview(ownerId, id));
+      live = this.fillOptions.sessionLive ? await this.fillOptions.sessionLive(pending.session) : true;
     } catch (e) {
-      logError("ai_fill_load", e);
+      logError("ai_fill_session", e);
     }
+    // Comprobar de nuevo justo antes de aplicar, sin esperas entre la
+    // comprobación y la modificación. No tocar una solicitud posterior.
+    if (this.fills.get(id) !== pending) return;
+    this.fills.delete(id);
+    const r = this.live.get(id);
     if (!r || r.ownerId !== ownerId) {
       logEvent("ai_fill_discarded", { reason: "eliminada" });
       return;
@@ -263,14 +312,15 @@ export class InterviewService {
       };
       if (r.ai?.requestId !== pending.requestId) return logEvent("ai_fill_discarded", { reason: "reemplazada" });
       if (r.status === "finalizada") return logEvent("ai_fill_discarded", { reason: "finalizada" });
+      if (!live)
+        return await discard("sesion", "Se descartó la respuesta de Claude porque no se pudo verificar la vigencia de la sesión.");
       if (transcriptHash(r.segments) !== version.hash || r.template.version !== version.template)
         return await discard(
           "version",
           "Se descartó la respuesta de Claude porque la transcripción cambió. Vuelve a solicitarla.",
         );
-      const live = this.fillOptions.sessionLive ? await this.fillOptions.sessionLive(pending.session) : true;
-      if (!live)
-        return await discard("sesion", "Se descartó la respuesta de Claude porque la sesión que la pidió terminó.");
+      if (r.segments.some(({ speaker }) => r.speakerRoles[speaker] !== input.roles[speaker]))
+        return await discard("roles", "Cambió la asignación de hablantes. Vuelve a solicitar el llenado o completa manualmente.");
 
       if (failure === null) {
         try {
@@ -309,12 +359,17 @@ export class InterviewService {
     }
   }
 
+  private abortFill(id: string) {
+    const p = this.fills.get(id);
+    this.fills.delete(id);
+    p?.controller.abort();
+    return p;
+  }
+
   /** Cancela una solicitud en curso y deja constancia en la entrevista (si está en memoria). */
   private cancelFill(id: string, message: string, reason: string) {
-    const p = this.fills.get(id);
+    const p = this.abortFill(id);
     if (!p) return;
-    this.fills.delete(id);
-    p.controller.abort();
     logEvent("ai_fill_discarded", { reason });
     const r = this.live.get(id);
     if (r?.ai?.requestId === p.requestId) {
@@ -407,14 +462,14 @@ export class InterviewService {
   }
 
   async consent(ownerId: string, id: string, givenBy: Consent["givenBy"]) {
-    const r = await this.get(ownerId, id);
-    this.requireEditable(r);
-    if (givenBy !== "paciente" && givenBy !== "representante")
-      throw new HttpError(400, "consentimiento_invalido", "Indica quién otorgó el consentimiento.");
-    r.consent = { at: new Date().toISOString(), givenBy, ...(this.usesDeepgram(r) ? { transcription: "deepgram" } : {}) };
-    await this.commit(r);
-    logEvent("consent_recorded");
-    return this.snapshot(r);
+    return this.review(ownerId, id, async (r) => {
+      if (givenBy !== "paciente" && givenBy !== "representante")
+        throw new HttpError(400, "consentimiento_invalido", "Indica quién otorgó el consentimiento.");
+      r.consent = { at: new Date().toISOString(), givenBy, ...(this.usesDeepgram(r) ? { transcription: "deepgram" } : {}) };
+      await this.commit(r);
+      logEvent("consent_recorded");
+      return this.snapshot(r);
+    });
   }
 
   private usesDeepgram(r: InterviewRecord) {
@@ -507,7 +562,7 @@ export class InterviewService {
       this.cancelFill(r.id, "Se descartó la solicitud a Claude porque la transcripción cambió. Vuelve a solicitarla.", "version");
     r.segments.push({ ...segment, id: `s${r.segments.length + 1}` });
     r.speakerRoles[segment.speaker] ??= "sin_asignar";
-    r.lastActivity = Date.now();
+    r.lastActivity = Math.max(r.lastActivity + 1, Date.now());
     this.persist(r).catch((e) => logError("segment_save", e));
     this.broadcast(r);
   }
@@ -574,110 +629,174 @@ export class InterviewService {
   }
 
   async setRole(ownerId: string, id: string, speaker: number, role: SpeakerRole) {
-    const r = await this.get(ownerId, id);
-    this.requireEditable(r);
-    if (!ROLES.includes(role) || !(speaker in r.speakerRoles))
-      throw new HttpError(400, "rol_invalido", "Hablante o rol no válido.");
-    r.speakerRoles[speaker] = role;
-    await this.commit(r);
-    return this.snapshot(r);
+    return this.review(ownerId, id, async (r) => {
+      if (!ROLES.includes(role) || !(speaker in r.speakerRoles))
+        throw new HttpError(400, "rol_invalido", "Hablante o rol no válido.");
+      if (r.speakerRoles[speaker] === role) return this.snapshot(r);
+      r.speakerRoles[speaker] = role;
+      for (const [fieldId, p] of Object.entries(r.prof)) {
+        if (!p?.confirmed || !p.ackItemIds.length) continue;
+        // Recuperar también el vínculo de confirmaciones anteriores a ackSpeakers.
+        const ackSpeakers = p.ackSpeakers ?? reviewedSpeakers(
+          r, (r.ai?.result?.items ?? []).filter((item) => item.fieldId === fieldId && p.ackItemIds.includes(item.id)),
+        );
+        const speakerReview = p.speakerReview || ackSpeakers.includes(speaker);
+        r.prof[fieldId] = { ...p, ackSpeakers, speakerReview };
+      }
+      if (r.ai && (r.ai.status === "pendiente" || r.ai.result)) {
+        this.abortFill(id);
+        r.ai = {
+          ...r.ai,
+          status: "descartado",
+          message: "Cambió la asignación de hablantes. Se retiraron las propuestas de Claude. Vuelve a solicitar el llenado o completa manualmente.",
+          result: null,
+        };
+        logEvent("ai_fill_discarded", { reason: "roles" });
+      }
+      await this.commit(r);
+      return this.snapshot(r);
+    });
   }
 
-  private field(r: InterviewRecord, fieldId: string) {
+  private field(r: InterviewRecord, fieldId: string, expected?: string, proposalVersion?: string) {
     if (!allFields(r.template).some((f) => f.id === fieldId))
       throw new HttpError(400, "campo_invalido", "El campo no existe en la plantilla.");
-    return this.fields(r)[fieldId];
+    const current = this.fields(r)[fieldId];
+    if (expected !== undefined && expected !== current.editVersion)
+      throw new HttpError(409, "edicion_cambiada", "El campo cambió en otra pantalla. Revisa ambas versiones antes de continuar.");
+    if (proposalVersion !== undefined && proposalVersion !== current.proposalVersion)
+      throw new HttpError(409, "propuesta_cambiada", "Las propuestas cambiaron. Revisa la evidencia del campo antes de confirmar.");
+    return current;
+  }
+
+  private async writeField(r: InterviewRecord, fieldId: string, next: ProfessionalFieldState) {
+    const prev = r.prof[fieldId];
+    r.prof[fieldId] = next;
+    try {
+      await this.commit(r);
+    } catch (e) {
+      // Un error de persistencia no debe convertir una edición en una
+      // confirmación en memoria ni deshacer una escritura posterior.
+      if (r.prof[fieldId] === next) {
+        if (prev) r.prof[fieldId] = prev;
+        else delete r.prof[fieldId];
+      }
+      throw e;
+    }
   }
 
   /** Autoguardado del texto que el profesional está escribiendo (no confirma). */
-  async saveDraft(ownerId: string, id: string, fieldId: string, value: string) {
-    const r = await this.get(ownerId, id);
-    this.requireEditable(r);
-    this.field(r, fieldId);
-    if (value.length > MAX_TEXT) throw new HttpError(400, "texto_largo", "El texto supera 5.000 caracteres.");
-    const prev = r.prof[fieldId];
-    r.prof[fieldId] = {
-      confirmed: prev?.confirmed ?? false,
-      value: prev?.value ?? null,
-      edited: prev?.edited ?? false,
-      ackItemIds: prev?.ackItemIds ?? [],
-      draft: value,
-    };
-    await this.commit(r);
-    return { savedAt: new Date(r.lastActivity).toISOString() };
+  async saveDraft(ownerId: string, id: string, fieldId: string, value: string, expectedVersion?: string) {
+    return this.review(ownerId, id, async (r) => {
+      this.field(r, fieldId, expectedVersion);
+      if (value.length > MAX_TEXT) throw new HttpError(400, "texto_largo", "El texto supera 5.000 caracteres.");
+      const prev = r.prof[fieldId];
+      const next = {
+        confirmed: prev?.confirmed ?? false,
+        value: prev?.value ?? null,
+        edited: prev?.edited ?? false,
+        ackItemIds: prev?.ackItemIds ?? [],
+        ackSpeakers: prev?.ackSpeakers,
+        speakerReview: prev?.speakerReview,
+        draft: value,
+      };
+      await this.writeField(r, fieldId, next);
+      return { savedAt: new Date(r.lastActivity).toISOString(), editVersion: editVersion(next) };
+    });
+  }
+
+  /** Descartar solo la edición que el profesional tenía a la vista. */
+  async discardDraft(ownerId: string, id: string, fieldId: string, expectedDraft: string, expectedVersion?: string) {
+    return this.review(ownerId, id, async (r) => {
+      this.field(r, fieldId, expectedVersion);
+      const p = r.prof[fieldId];
+      if (!p || p.draft == null || p.draft !== expectedDraft)
+        throw new HttpError(409, "borrador_cambiado", "El borrador cambió o ya se confirmó. Vuelve a revisar el campo.");
+      await this.writeField(r, fieldId, { ...p, draft: null });
+      return this.snapshot(r);
+    });
   }
 
   /** Confirma un campo, opcionalmente con texto del profesional. */
-  async confirmField(ownerId: string, id: string, fieldId: string, value: string | null) {
-    const r = await this.get(ownerId, id);
-    this.requireEditable(r);
-    const current = this.field(r, fieldId);
-    if (value !== null && value.length > MAX_TEXT)
-      throw new HttpError(400, "texto_largo", "El texto supera 5.000 caracteres.");
-    const text = value?.trim() || null;
-    const finalText = text ?? current.professionalValue ?? current.proposedValue;
-    if (finalText === null)
-      throw new HttpError(400, "sin_texto", "Escribe un texto o marca el campo como No referido.");
-    const prev = r.prof[fieldId];
-    r.prof[fieldId] = {
-      confirmed: true,
-      value: finalText,
-      edited: Boolean(prev?.edited) || (text !== null && text !== current.proposedValue),
-      ackItemIds: current.items.map((i) => i.id),
-      draft: null,
-    };
-    await this.commit(r);
-    return this.snapshot(r);
+  async confirmField(ownerId: string, id: string, fieldId: string, value: string | null, expectedVersion?: string, proposalVersion?: string) {
+    return this.review(ownerId, id, async (r) => {
+      const current = this.field(r, fieldId, expectedVersion, proposalVersion);
+      if (value !== null && value.length > MAX_TEXT)
+        throw new HttpError(400, "texto_largo", "El texto supera 5.000 caracteres.");
+      if (value !== null && !value.trim())
+        throw new HttpError(400, "sin_texto", "Escribe un texto o marca el campo como No referido.");
+      if (value === null && current.draftValue !== null)
+        throw new HttpError(409, "borrador_pendiente", "Confirma o descarta el borrador antes de aceptar una propuesta.");
+      const text = value?.trim() || null;
+      const finalText = text ?? current.professionalValue ?? current.proposedValue;
+      if (finalText === null)
+        throw new HttpError(400, "sin_texto", "Escribe un texto o marca el campo como No referido.");
+      const prev = r.prof[fieldId];
+      await this.writeField(r, fieldId, {
+        confirmed: true,
+        value: finalText,
+        edited: Boolean(prev?.edited) || (text !== null && text !== current.proposedValue),
+        ackItemIds: current.items.map((i) => i.id),
+        ackSpeakers: reviewedSpeakers(r, current.items),
+        draft: null,
+      });
+      return this.snapshot(r);
+    });
   }
 
-  async markNotReported(ownerId: string, id: string, fieldId: string) {
-    const r = await this.get(ownerId, id);
-    this.requireEditable(r);
-    const current = this.field(r, fieldId);
-    r.prof[fieldId] = {
-      confirmed: true,
-      value: "No referido",
-      edited: true,
-      ackItemIds: current.items.map((i) => i.id),
-      draft: null,
-    };
-    await this.commit(r);
-    return this.snapshot(r);
+  async markNotReported(ownerId: string, id: string, fieldId: string, expectedVersion?: string, proposalVersion?: string) {
+    return this.review(ownerId, id, async (r) => {
+      const current = this.field(r, fieldId, expectedVersion, proposalVersion);
+      if (current.draftValue !== null)
+        throw new HttpError(409, "borrador_pendiente", "Confirma o descarta el borrador antes de marcar No referido.");
+      await this.writeField(r, fieldId, {
+        confirmed: true,
+        value: "No referido",
+        edited: true,
+        ackItemIds: current.items.map((i) => i.id),
+        ackSpeakers: reviewedSpeakers(r, current.items),
+        draft: null,
+      });
+      return this.snapshot(r);
+    });
   }
 
-  async finalize(ownerId: string, id: string, attested: boolean) {
-    const r = await this.get(ownerId, id);
-    this.requireEditable(r);
-    if (r.status !== "detenida")
-      throw new HttpError(409, "escucha_activa", "Detén la escucha antes de finalizar.");
-    if (!attested) throw new HttpError(400, "sin_revision", "Confirma que revisaste el borrador completo.");
-    const fields = this.fields(r);
-    const pending = Object.values(fields).filter((f) => f.status === "requiere_revision").length;
-    if (pending) throw new HttpError(409, "revision_pendiente", `Quedan ${pending} campos que requieren revisión.`);
-    // Lo propuesto queda confirmado por la revisión explícita del profesional.
-    for (const f of Object.values(fields)) {
-      if (f.status === "propuesto")
-        r.prof[f.fieldId] = {
-          confirmed: true,
-          value: f.proposedValue,
-          edited: false,
-          ackItemIds: f.items.map((i) => i.id),
-          draft: null,
-        };
-    }
-    r.status = "finalizada";
-    r.finalizedAt = Date.now();
-    await this.commit(r);
-    logEvent("interview_finalized");
-    return this.snapshot(r);
+  async finalize(ownerId: string, id: string, attested: boolean, reviewedAt?: string) {
+    return this.review(ownerId, id, async (r) => {
+      if (r.status !== "detenida")
+        throw new HttpError(409, "escucha_activa", "Detén la escucha antes de finalizar.");
+      if (!attested) throw new HttpError(400, "sin_revision", "Confirma que revisaste el borrador completo.");
+      if (this.fills.has(id))
+        throw new HttpError(409, "llenado_en_curso", "Espera a que termine el llenado antes de revisar la versión final.");
+      if (reviewedAt !== undefined && reviewedAt !== new Date(r.lastActivity).toISOString())
+        throw new HttpError(409, "revision_cambiada", "La anamnesis cambió desde tu revisión. Vuelve a revisarla antes de finalizar.");
+      const fields = this.fields(r);
+      const pending = Object.values(fields).filter((f) => f.status === "requiere_revision").length;
+      if (pending) throw new HttpError(409, "revision_pendiente", `Quedan ${pending} campos que requieren revisión.`);
+      // Solo publicar la versión final una vez que el almacenamiento la acepte.
+      // Mientras tanto, las consultas de exportación siguen viendo «detenida».
+      const final: InterviewRecord = { ...r, prof: { ...r.prof }, status: "finalizada", finalizedAt: Date.now() };
+      for (const f of Object.values(fields)) {
+        if (f.status === "propuesto")
+          final.prof[f.fieldId] = {
+            confirmed: true,
+            value: f.proposedValue,
+            edited: false,
+            ackItemIds: f.items.map((i) => i.id),
+            draft: null,
+          };
+      }
+      await this.commit(final);
+      Object.assign(r, final);
+      logEvent("interview_finalized");
+      return this.snapshot(r);
+    });
   }
 
   async delete(ownerId: string, id: string) {
     const r = await this.get(ownerId, id);
     this.listeners.delete(r.id);
-    const p = this.fills.get(r.id);
-    this.fills.delete(r.id);
-    p?.controller.abort();
+    this.abortFill(r.id);
     this.sources.get(r.id)?.stop();
     this.sources.delete(r.id);
     this.live.delete(r.id);
@@ -705,6 +824,7 @@ export class InterviewService {
   /** Elimina entrevistas vencidas según la retención de cada profesional. */
   async sweep() {
     for (const id of await this.store.sweep(Date.now())) {
+      this.abortFill(id);
       this.sources.get(id)?.stop();
       this.sources.delete(id);
       this.live.delete(id);

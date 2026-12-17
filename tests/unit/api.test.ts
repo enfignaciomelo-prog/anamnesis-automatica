@@ -105,6 +105,7 @@ describe("API", () => {
       ["POST", `/api/interviews/${id}/consent`, { givenBy: "paciente" }],
       ["POST", `/api/interviews/${id}/command`, { command: "iniciar" }],
       ["POST", `/api/interviews/${id}/fields/motivo/confirm`, { value: "x" }],
+      ["POST", `/api/interviews/${id}/fields/motivo/discard-draft`, { expectedDraft: "x" }],
       ["POST", `/api/interviews/${id}/finalize`, { attested: true }],
       ["DELETE", `/api/interviews/${id}`],
     ];
@@ -122,6 +123,116 @@ describe("API", () => {
     const c = await login("demo-a");
     const r = await c.req("POST", "/api/interviews", {}, { Origin: "https://otro.example" });
     assert.equal(r.status, 403);
+  });
+
+  it("un borrador sin confirmar impide finalizar incluso si existe un valor anterior o el nuevo texto está vacío", async () => {
+    const c = await login("demo-a");
+    const base = `/api/interviews/${await fullInterview(c)}`;
+    const post = (path: string, body: unknown) => c.json("POST", base + path, body);
+    const read = async () => (await c.json("GET", base)).body;
+    for (const f of Object.values((await read()).fields))
+      if (f.status === "requiere_revision") await post(`/fields/${f.fieldId}/confirm`, { value: null });
+    await post("/fields/motivo/confirm", { value: "DEMO texto anterior" });
+    const previous = await read();
+    for (const [id, value] of [["motivo", "DEMO corrección"], ["quirurgicos", ""], ["observaciones", "DEMO nota"]]) {
+      const path = `/fields/${id}`;
+      const old = previous.fields[id];
+      const draft = await c.json<{ editVersion: string }>("POST", base + path + "/draft", { value, editVersion: old.editVersion });
+      assert.equal(draft.status, 200);
+      const f = (await read()).fields[id];
+      assert.equal(f.status, "requiere_revision");
+      assert.equal(f.draftValue, value);
+      assert.equal(f.professionalValue, old.professionalValue);
+      assert.equal(f.editVersion, draft.body.editVersion);
+      assert.notEqual(f.editVersion, old.editVersion);
+      assert.equal((await post("/finalize", { attested: true })).body.error, "revision_pendiente");
+      assert.equal((await c.req("GET", base + "/export?format=txt")).status, 409);
+      assert.equal((await c.req("GET", base + "/traspaso")).status, 409);
+      assert.equal((await post(path + "/confirm", { value: null })).body.error, "borrador_pendiente");
+      assert.equal((await post(path + "/confirm", { value: "  " })).status, 400);
+      assert.equal((await post(path + "/no-referido", {})).body.error, "borrador_pendiente");
+      assert.equal((await post(path + "/discard-draft", {})).status, 400);
+      assert.equal((await post(path + "/discard-draft", { expectedDraft: "DEMO otro" })).body.error, "borrador_cambiado");
+      for (const action of ["draft", "confirm"]) {
+        const conflict = await post(path + "/" + action, { value: "DEMO otra pestaña", editVersion: old.editVersion });
+        assert.equal(conflict.status, 409);
+        assert.equal(conflict.body.error, "edicion_cambiada");
+      }
+      assert.equal((await read()).fields[id].draftValue, value);
+      if (id === "motivo") {
+        assert.equal((await post(path + "/confirm", { value, editVersion: f.editVersion })).status, 200);
+      } else {
+        const restored = await post(path + "/discard-draft", { expectedDraft: value, editVersion: f.editVersion });
+        assert.equal(restored.body.fields[id].status, old.status);
+        assert.equal(restored.body.fields[id].draftValue, null);
+      }
+    }
+    assert.equal((await post("/finalize", { attested: true, reviewedAt: previous.updatedAt })).body.error, "revision_cambiada");
+    assert.equal((await post("/finalize", { attested: true, reviewedAt: (await read()).updatedAt })).status, 200);
+    const text = await (await c.req("GET", base + "/export?format=txt")).text();
+    assert.match(text, /DEMO corrección/);
+    assert.doesNotMatch(text, /DEMO texto anterior|DEMO nota/);
+  });
+
+  it("dos escrituras simultáneas sin SSE no pueden confirmar la misma versión", async () => {
+    const c = await login("demo-a");
+    const { body } = await c.json("POST", "/api/interviews", {});
+    const path = `/api/interviews/${body.id}`;
+    const editVersion = body.fields.motivo.editVersion;
+    const values = ["DEMO uno", "DEMO dos"];
+    const results = await Promise.all(values.map((value) =>
+      app.service.confirmField("demo-a", body.id, "motivo", value, editVersion)
+        .then(() => "guardada", (err) => err.code),
+    ));
+    assert.deepEqual([...results].sort(), ["edicion_cambiada", "guardada"]);
+    const saved = (await c.json("GET", path)).body;
+    assert.equal(saved.fields.motivo.professionalValue, values[results.indexOf("guardada")]);
+  });
+
+  it("el fallo al guardar no confirma campos ni habilita exportar o traspasar una versión sin persistir", async () => {
+    const c = await login("demo-b");
+    const id = await fullInterview(c);
+    const path = `/api/interviews/${id}`;
+    const read = async () => (await c.json("GET", path)).body;
+    for (const f of Object.values((await read()).fields))
+      if (f.status === "requiere_revision") await c.json("POST", path + `/fields/${f.fieldId}/confirm`, { value: null });
+    const before = await read();
+    const ctrl = new AbortController();
+    await fetch(base + path + "/events", { headers: { Cookie: c.cookie }, signal: ctrl.signal });
+    const save = app.store.saveInterview;
+    let started!: () => void;
+    const waiting = new Promise<void>((resolve) => { started = resolve; });
+    let resume!: () => void;
+    const held = new Promise<void>((resolve) => { resume = resolve; });
+    app.store.saveInterview = async (r) => {
+      if (r.id !== id) return save.call(app.store, r);
+      if (r.status === "finalizada") {
+        started();
+        await held;
+      }
+      throw new Error("fallo simulado de almacenamiento");
+    };
+    try {
+      const failed = await c.json("POST", path + "/fields/motivo/confirm", { value: "DEMO no guardado" });
+      assert.equal(failed.status, 503);
+      assert.deepEqual((await read()).fields.motivo, before.fields.motivo);
+      const closing = c.json("POST", path + "/finalize", { attested: true, reviewedAt: before.updatedAt });
+      await Promise.race([waiting, closing.then(() => assert.fail("El cierre no esperó al almacenamiento"))]);
+      assert.equal((await c.req("GET", path + "/export?format=txt")).status, 409);
+      assert.equal((await c.req("GET", path + "/traspaso")).status, 409);
+      resume();
+      assert.equal((await closing).status, 503);
+      const after = await read();
+      assert.equal(after.status, "detenida");
+      assert.equal(after.finalizedAt, null);
+      assert.deepEqual(after.fields, before.fields);
+      assert.equal((await c.req("GET", path + "/export?format=txt")).status, 409);
+    } finally {
+      resume();
+      app.store.saveInterview = save;
+      ctrl.abort();
+    }
+    assert.equal((await c.json("POST", path + "/finalize", { attested: true, reviewedAt: before.updatedAt })).status, 200);
   });
 
   it("flujo completo: revisión obligatoria, no sobrescritura, finalización y exportación", async () => {

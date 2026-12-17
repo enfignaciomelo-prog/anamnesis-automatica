@@ -153,7 +153,8 @@ describe("Mis anamnesis: filtros y autoguardado", () => {
     assert.ok(d.body.savedAt);
     let s = (await c.json<InterviewSnapshot>("GET", `/api/interviews/${body.id}`)).body;
     assert.equal(s.fields.motivo.draftValue, "Texto a medio escribir");
-    assert.equal(s.fields.motivo.status, "no_referido");
+    assert.equal(s.fields.motivo.status, "requiere_revision");
+    assert.deepEqual(s.fields.motivo.reasons, ["borrador_pendiente"]);
     s = (await c.json<InterviewSnapshot>("POST", `/api/interviews/${body.id}/fields/motivo/confirm`, { value: "Control" })).body;
     assert.equal(s.fields.motivo.draftValue, null);
     assert.equal(s.fields.motivo.status, "confirmado");

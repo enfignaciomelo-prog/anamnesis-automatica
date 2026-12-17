@@ -133,11 +133,19 @@ export class OfflineSyncService {
     const key = `${ownerId}:${req.clientId}`;
     const prev = this.locks.get(key) ?? Promise.resolve();
     const next = prev.catch(() => undefined).then(async () => {
-      const result = await this.store.withOfflineSync(ownerId, req.clientId, (store) => this.apply(store, ownerId, req));
-      if (result.changed && result.previousHash)
-        this.interviews.publishOfflineUpdate(result.changed, (live) => contentHash(live) === result.previousHash);
-      logEvent("offline_sync", { result: result.outcome });
-      return result.response;
+      // Si ya existe una entrevista, ordenar la transacción y su publicación
+      // con las ediciones en línea. Tomar el turno antes del bloqueo de fila
+      // evita esperar a una edición que a su vez esté esperando a PostgreSQL.
+      // La comprobación definitiva del vínculo sigue dentro de la transacción.
+      const link = await this.store.getOfflineLink(ownerId, req.clientId);
+      const sync = async () => {
+        const result = await this.store.withOfflineSync(ownerId, req.clientId, (store) => this.apply(store, ownerId, req));
+        if (result.changed && result.previousHash)
+          this.interviews.publishOfflineUpdate(result.changed, (live) => contentHash(live) === result.previousHash);
+        logEvent("offline_sync", { result: result.outcome });
+        return result.response;
+      };
+      return link ? this.interviews.withRevision(link.interviewId, sync) : sync();
     });
     this.locks.set(key, next);
     void next.finally(() => {
@@ -186,7 +194,7 @@ export class OfflineSyncService {
         throw new HttpError(400, "plantilla_distinta", "El borrador no puede cambiar de plantilla después de sincronizarse.");
     }
     rec.prof = prof;
-    rec.lastActivity = Date.now();
+    rec.lastActivity = Math.max(rec.lastActivity + 1, Date.now());
     if (!(await store.saveInterview(rec))) throw new OfflineConflict("eliminada_en_servidor", rec.id);
     await store.saveOfflineLink({
       ownerId,

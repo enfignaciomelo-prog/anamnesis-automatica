@@ -148,14 +148,17 @@ export const api = {
   },
   setRole: (id: string, speaker: number, role: SpeakerRole) =>
     save<InterviewSnapshot>("POST", `/api/interviews/${id}/speakers`, { speaker, role }),
-  saveDraft: (id: string, fieldId: string, value: string) =>
-    save<{ savedAt: string }>("POST", `/api/interviews/${id}/fields/${fieldId}/draft`, { value }),
-  confirm: (id: string, fieldId: string, value: string | null) =>
-    save<InterviewSnapshot>("POST", `/api/interviews/${id}/fields/${fieldId}/confirm`, { value }),
-  notReported: (id: string, fieldId: string) =>
-    save<InterviewSnapshot>("POST", `/api/interviews/${id}/fields/${fieldId}/no-referido`, {}),
+  interview: (id: string) => call<InterviewSnapshot>("GET", `/api/interviews/${id}`),
+  saveDraft: (id: string, fieldId: string, value: string, editVersion: string) =>
+    save<{ savedAt: string; editVersion: string }>("POST", `/api/interviews/${id}/fields/${fieldId}/draft`, { value, editVersion }),
+  discardDraft: (id: string, fieldId: string, expectedDraft: string, editVersion: string) =>
+    save<InterviewSnapshot>("POST", `/api/interviews/${id}/fields/${fieldId}/discard-draft`, { expectedDraft, editVersion }),
+  confirm: (id: string, fieldId: string, value: string | null, editVersion: string, proposalVersion: string) =>
+    save<InterviewSnapshot>("POST", `/api/interviews/${id}/fields/${fieldId}/confirm`, { value, editVersion, proposalVersion }),
+  notReported: (id: string, fieldId: string, editVersion: string, proposalVersion: string) =>
+    save<InterviewSnapshot>("POST", `/api/interviews/${id}/fields/${fieldId}/no-referido`, { editVersion, proposalVersion }),
   requestFill: (id: string) => save<InterviewSnapshot>("POST", `/api/interviews/${id}/ai`, {}),
-  finalize: (id: string, attested: boolean) => save<InterviewSnapshot>("POST", `/api/interviews/${id}/finalize`, { attested }),
+  finalize: (id: string, attested: boolean, reviewedAt: string) => save<InterviewSnapshot>("POST", `/api/interviews/${id}/finalize`, { attested, reviewedAt }),
 };
 
 // ---- Modo sin conexión ----

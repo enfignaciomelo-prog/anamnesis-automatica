@@ -1,6 +1,6 @@
 # Estado de Anamnesis Automática
 
-Última actualización del conector a la ficha clínica (Rayen) · revisión de sesión y escritura en el simulador.
+Última actualización · revisión de propuestas, edición simultánea y protección de borradores al finalizar.
 
 Orden vigente (decisión del responsable): 1) cuentas y persistencia ✅, 2) vencimiento diario y limpieza local ✅, 3) modo offline cifrado y sincronización ✅, 4) micrófono y transcripción ✅ código / ⚠️ proveedor, 5) llenado con Claude ✅ código / ⚠️ API real. Voz e IA offline: capacidad posterior por evaluar.
 
@@ -25,7 +25,8 @@ lógica de demostración) · ⏳ Pendiente (no existe aún)
 | Revisión obligatoria de medicamentos, dosis y alergias | ✅ | Siempre «Requiere revisión». |
 | Estados No referido / Propuesto / Requiere revisión / Confirmado | ✅ | |
 | No sobrescribir cambios del profesional | ✅ | Información nueva se muestra aparte y vuelve el campo a revisión. |
-| Revisión antes de finalizar | ✅ | Exige detener, resolver lo pendiente y declarar la revisión. |
+| Revisión antes de finalizar | ✅ | «Finalizar» enumera los campos pendientes y permite ir directamente a cada uno. Exige detener la escucha, cerrar las ediciones, resolver borradores y esperar el llenado. Un cambio de versión obliga a repetir la declaración de revisión. |
+| Cierre ante fallos de guardado | ✅ | La exportación y el traspaso siguen bloqueados hasta que el servidor guarda la versión final. Se puede reintentar después de un error. |
 | Exportar texto, Word, PDF | ✅ | Solo después de finalizar; respaldo opcional. |
 | Exportar Excel | ✅ | Para plantillas importadas desde Excel (etapa 2). |
 | Pausa al pasar a segundo plano (llamada, bloqueo) | ✅ | Se pausa y se explica; no hay escucha en segundo plano. |
@@ -63,6 +64,8 @@ lógica de demostración) · ⏳ Pendiente (no existe aún)
 | Separación entre profesionales | ✅ | Identidad tomada de la sesión del servidor; lectura, edición, eliminación, eventos, archivos y exportaciones verificadas (404 para recursos ajenos, probado en memoria y PostgreSQL). |
 | Mis anamnesis: búsqueda por fecha y estado | ✅ | Borrador / Revisada; fechas en hora de Chile; última modificación visible. |
 | Autoguardado con confirmación del servidor | ✅ | «Guardando», «Guardado» (solo con respuesta del servidor) y «Error al guardar»; el texto en edición se guarda como borrador sin confirmarlo. |
+| Ediciones pendientes | ✅ | Al volver a abrir, el borrador se muestra aparte del valor previo, incluso si quedó vacío. Hay que confirmarlo o descartarlo explícitamente. Si falla el envío, conservar la pantalla abierta y reintentar. Un texto que no alcanzó a guardarse puede perderse al cerrar la pestaña o vencer la sesión. |
+| Dos pantallas | ✅ | La interfaz envía versiones de la edición, la propuesta y la entrevista. Ante un conflicto conserva el texto local y consulta el del servidor antes de ofrecer una elección. El servidor ordena las revisiones por entrevista dentro del proceso Node. Los clientes antiguos que omitan las versiones carecen de ese control de cambios. |
 | Corte diario 23:59 America/Santiago | ✅ | Calculado con zona horaria (probado en 2025–2027 con cambios de horario). Exigido en el servidor; sin bucle al volver a entrar. |
 | Vencimiento con la app activa | ✅ | Detiene escucha y canales, limpia y exige nuevo inicio de sesión (E2E con reloj de prueba). |
 | App suspendida o cerrada | ✅ / límite | Al reanudar o reabrir se revalida antes de mostrar datos. **No se puede borrar con la app cerrada**; el navegador no garantiza borrado físico puntual. |
@@ -95,11 +98,12 @@ lógica de demostración) · ⏳ Pendiente (no existe aún)
 
 ## Pruebas
 
-- CI de GitHub: 62 pruebas, incluidas 6 de integración real con PostgreSQL 16 + Better Auth + correo de prueba.
+- La CI usa PostgreSQL 16, Better Auth y correo de prueba.
 - `npm test`: pruebas unitarias y de integración (extractor y casos clínicos pedidos, API, autorización,
   exportación, retención, registros, service worker, importación, versionado,
   exportación en formato original, macros, OCR).
 - `npm run test:e2e:voz`: captura PCM en Chromium con micrófono simulado y proveedor WebSocket local.
+- `npm run test:e2e:claude` verifica el llenado simulado y la revisión en PC. Incluye dos pestañas, un fallo al confirmar, la comparación de versiones, cambios de hablante, autoguardado lento y exportación del valor definitivo. En el artefacto `capturas-e2e`, ver `51-campos-pendientes.png` y `52-revision-conflicto.png`.
 - `npm run test:e2e`: flujos de demostración, plantillas y sesión con Playwright.
   **Emulación en Chromium** con tamaño de iPhone y computador; no son pruebas en Safari real.
 - Archivos de prueba ficticios en `tests/fixtures` (`npm run fixtures` los regenera).
@@ -116,6 +120,7 @@ lógica de demostración) · ⏳ Pendiente (no existe aún)
 | Desbloqueo local | ✅ | No contacta al servidor ni prolonga la sesión (probado). Se bloquea al ocultar la página, por inactividad, con «Bloquear» y al cerrar sesión. |
 | Estados | ✅ | «Guardado en este dispositivo», «Pendiente de sincronizar», «Sincronizado con tu cuenta», «Error de sincronización». |
 | Sincronización idempotente | ✅ | Identificador del borrador + revisión; reenviar (respuesta perdida, dos pestañas, reinicio del servidor) no crea copias. PostgreSQL guarda la anamnesis y el vínculo en una transacción. Una revisión con otro contenido devuelve 409. |
+| Sincronización durante la revisión | ✅ | Para una entrevista ya vinculada, las ediciones y el cierre esperan a que termine la sincronización en curso. Si entró una versión nueva, el servidor pide volver a revisarla antes de finalizar. Verificado con PostgreSQL en un proceso Node. |
 | Conflictos sin sobrescritura | ✅ | Si la anamnesis se editó, finalizó o eliminó en la cuenta, el servidor responde 409; el dispositivo conserva su copia y el profesional elige: ver, guardar como anamnesis nueva o descartar. |
 | Tras sincronizar | ✅ | Se elimina el contenido del dispositivo; queda solo la referencia. Revisión y finalización en Mis anamnesis. |
 | Corte diario | ✅ / límite | «Los borradores guardados solo en este dispositivo se eliminan en el corte diario, aunque no se hayan sincronizado.» Aviso 5 minutos antes (intenta sincronizar), eliminación al llegar el corte con la app abierta, y al reabrir antes de mostrar nada. También si el reloj del equipo retrocede. Con la app cerrada no se puede borrar en el momento exacto. |
@@ -132,13 +137,15 @@ lógica de demostración) · ⏳ Pendiente (no existe aún)
 | Clave solo en el servidor | ✅ | Variables del panel de despliegue; nunca en el navegador ni en registros. |
 | Integración con la API | ⚠️ código sin verificar contra la API real | SDK oficial `@anthropic-ai/sdk` 0.137.0, `claude-opus-5-5`, salida estructurada `json_schema`, streaming, `fallbacks: "default"` desactivable. Ver `docs/DESPLIEGUE.md`. |
 | Entrada | ✅ | Segmentos definitivos, roles asignados y versión de plantilla guardada en la entrevista; la transcripción va como datos. |
-| Validación del respaldo en el servidor | ✅ | Campo de la plantilla, cita literal de un segmento existente (se guarda el texto de la transcripción), negación explícita, familiar mencionado y en el campo familiar, números y palabras presentes en la cita. Lo inválido se descarta y se informa el conteo. |
+| Validación del respaldo en el servidor | ✅ | Se cotejan palabras, números, fracciones y unidades con la cita literal y su contexto. Se comprueban negaciones, antecedentes y referencias familiares en la frase. Una pregunta del profesional solo aporta contexto en respuestas breves directas y sin cantidades en la pregunta. Se informa cuántas propuestas se descartan. |
+| Límites del cotejo | ⚠️ | Son controles de texto. Pueden rechazar paráfrasis válidas o datos repartidos en varios turnos y pasar por alto ambigüedades. Se debe comprobar el sentido clínico, las dosis y quién habla antes de confirmar. |
 | «No referido» | ✅ | Lo no propuesto queda «No referido»; no se deducen negaciones. |
 | Revisión obligatoria | ✅ | Medicamentos, dosis, alergias, contradicciones, duda, acompañante y hablante sin asignar los decide el servidor, no el modelo. |
 | Contradicciones | ✅ | Ambas versiones visibles con su respaldo (misma clave o afirmación frente a negación). |
 | Correcciones manuales | ✅ | Una respuesta que llega después de una edición no la sobrescribe; la propuesta nueva queda a la vista para revisar. |
 | Fallos | ✅ | Error del proveedor, rechazo, respuesta incompleta o inválida: se informa y se puede continuar manualmente. |
-| Respuestas tardías | ✅ | Ligadas a la entrevista, la versión de la transcripción y la sesión. Se descartan tras cierre de sesión, corte diario, revocación, cambio de transcripción o nueva solicitud. |
+| Respuestas tardías | ✅ | Se vuelve a comprobar la sesión al llegar la respuesta. Se descarta tras cierre de sesión, inactividad, corte diario, revocación, cambio de transcripción o de hablantes y sustitución de la solicitud. |
+| Corrección de hablantes | ✅ | Reasignar una voz cancela el llenado en curso y retira las propuestas de Claude. El texto profesional se conserva. Los campos confirmados vinculados a esa voz, incluida la pregunta de contexto, vuelven a revisión. |
 | Persistencia | ✅ | Migración `005_ai_fill.sql` (columna `ai` en la fila de la entrevista, mismo dueño y RLS). |
 | Calidad en español de Chile | ⏳ | Requiere prueba con la API real y transcripciones ficticias. |
 

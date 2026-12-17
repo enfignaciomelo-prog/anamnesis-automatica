@@ -18,17 +18,26 @@ export function useInterview(id: string, onDeleted: () => void) {
   const deletedRef = useRef(onDeleted);
   deletedRef.current = onDeleted;
 
+  // Los eventos y las respuestas HTTP pueden llegar en distinto orden.
+  const latest = useRef("");
+  const apply = useCallback((s: InterviewSnapshot) => {
+    if (s.id !== id || s.updatedAt < latest.current) return;
+    latest.current = s.updatedAt;
+    statusRef.current = s.status;
+    realVoice.current = s.transcription === "deepgram";
+    setSnap(s);
+    if (s.status !== "escuchando") setInterim(null);
+  }, [id]);
+
   useEffect(() => {
+    latest.current = "";
     const es = new EventSource(`/api/interviews/${id}/events`, { withCredentials: true });
     es.addEventListener("open", () => setConn(navigator.onLine ? "conectado" : "sin_conexion"));
     es.addEventListener("error", () => setConn(navigator.onLine ? "reconectando" : "sin_conexion"));
     es.addEventListener("snapshot", (e) => {
       const s = JSON.parse((e as MessageEvent).data) as InterviewSnapshot;
-      statusRef.current = s.status;
-      realVoice.current = s.transcription === "deepgram";
-      setSnap(s);
+      apply(s);
       setConn("conectado");
-      if (s.status !== "escuchando") setInterim(null);
     });
     es.addEventListener("interim", (e) => {
       const ev = JSON.parse((e as MessageEvent).data) as InterimEvent;
@@ -67,13 +76,7 @@ export function useInterview(id: string, onDeleted: () => void) {
       document.removeEventListener("visibilitychange", hide);
       window.removeEventListener("pagehide", pagehide);
     };
-  }, [id]);
-
-  const apply = useCallback((s: InterviewSnapshot) => {
-    statusRef.current = s.status;
-    realVoice.current = s.transcription === "deepgram";
-    setSnap(s);
-  }, []);
+  }, [id, apply]);
 
   return { snap, interim, conn, apply };
 }
