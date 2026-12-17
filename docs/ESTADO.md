@@ -1,6 +1,6 @@
 # Estado de Anamnesis Automática
 
-Última actualización: prototipo del conector a la ficha clínica (Rayen), 02-12-2026.
+Última actualización del conector a la ficha clínica (Rayen) · revisión de sesión y escritura en el simulador.
 
 Orden vigente (decisión del responsable): 1) cuentas y persistencia ✅, 2) vencimiento diario y limpieza local ✅, 3) modo offline cifrado y sincronización ✅, 4) micrófono y transcripción ✅ código / ⚠️ proveedor, 5) llenado con Claude ✅ código / ⚠️ API real. Voz e IA offline: capacidad posterior por evaluar.
 
@@ -147,9 +147,10 @@ lógica de demostración) · ⏳ Pendiente (no existe aún)
 | Función | Estado | Detalle |
 |---|---|---|
 | Extensión Chrome/Edge (Manifest V3) | ✅ prototipo | `extension/`; instalación desde `/extension/` de la app. |
-| Envío desde la app | ✅ | Solo anamnesis finalizadas; `GET /api/interviews/:id/traspaso`. |
+| Envío desde la app | ✅ | Solo anamnesis finalizadas. El puente consulta al servidor y mantiene los valores en memoria mientras el documento de origen siga abierto. |
+| Sesión y ventana | ✅ en Chromium | La referencia caduca como máximo a los 60 minutos, al corte diario o al vencer la sesión. Acceso privado separado. El panel solo admite la ficha activa en la misma ventana y origen. |
 | Vista previa y confirmación de paciente | ✅ | Paciente, RUT, atención y formulario; campo por campo, actual y propuesto. |
-| No sobrescribir, detenerse ante cambios, validar aceptación, detectar guardado automático | ✅ | Probado con la extensión real en Chromium contra el simulador. |
+| Validación previa y durante la escritura | ✅ en el simulador | Se comprueban todos los destinos marcados antes de escribir. Ante un cambio inesperado se detiene el llenado. Los campos ya aceptados pueden quedar autoguardados y deben revisarse. |
 | Nunca guardar ni firmar | ✅ | Sin clics ni envío de formularios. |
 | Simulador de ficha | ✅ | `/simulador-ficha/`, datos ficticios, sin marca de Rayen. |
 | Perfil de la ficha real de Rayen | ⏳ | Requiere autorización y ambiente de pruebas. Ver `docs/CONECTOR_RAYEN.md`. |
