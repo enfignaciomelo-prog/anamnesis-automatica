@@ -122,6 +122,97 @@ describe("llenado con Claude: afirmación, negación y antecedentes familiares",
   });
 });
 
+describe("llenado con Claude: sentido del respaldo y alcance de la pregunta", () => {
+  const dato = (valor: string, cita: string, campo = "morbidos", clasificacion = "actual") =>
+    p({ valor, campo, clasificacion, respaldos: [{ segmento: "r", cita }] });
+  const validar = (respuesta: string, ...propuestas: P[]) =>
+    validateFill({ propuestas }, GENERIC_TEMPLATE, [seg("r", 2, respuesta)], ROLES);
+
+  it("no atribuye la enfermedad de la madre al paciente aunque el modelo omita el sujeto o cambie la clasificación", () => {
+    const texto = "Mi mamá tiene diabetes, yo tengo asma.";
+    const v = validar(texto, dato("Diabetes", "diabetes"), dato("Tiene diabetes", "Mi mamá tiene diabetes"), dato("Asma", "asma"));
+    assert.deepEqual(v.items.map((i) => i.value), ["Asma"]);
+    const sinFamilia = { ...GENERIC_TEMPLATE, sections: GENERIC_TEMPLATE.sections.filter((s) => s.id !== "familiares") };
+    const propuesta = dato("Madre con diabetes", "Mi mamá tiene diabetes", "morbidos", "familiar");
+    assert.equal(validateFill({ propuestas: [propuesta] }, sinFamilia, [seg("r", 2, texto)], ROLES).accepted, 0);
+  });
+
+  it("distingue una negación recortada de otra afirmación del mismo segmento", () => {
+    const v = validar("No tengo fiebre, pero tengo tos.",
+      dato("Fiebre", "fiebre"), dato("Fiebre", "No tengo fiebre"),
+      dato("Niega fiebre", "No tengo fiebre", "enfermedad_actual", "negado"), dato("Tos", "tos"));
+    assert.deepEqual(v.items.map((i) => i.value), ["Niega fiebre", "Tos"]);
+    assert.equal(validar("No recuerdo si tengo asma.", dato("No tengo asma", "No recuerdo si tengo asma", "morbidos", "negado")).accepted, 0);
+  });
+
+  it("una negación no se extiende a otra alergia o enfermedad en la misma oración", () => {
+    for (const [texto, campo, datoPresente, negacionFalsa] of [
+      ["Tengo alergia a la penicilina y no al ibuprofeno.", "alergias", "Alergia a la penicilina", "Niega alergia a la penicilina"],
+      ["No tengo hipertensión, tengo diabetes.", "morbidos", "Diabetes", "No tengo diabetes"],
+      ["No tengo tos y tengo fiebre.", "enfermedad_actual", "Fiebre", "Niega fiebre"],
+    ]) {
+      const v = validar(texto, dato(negacionFalsa, texto, campo, "negado"), dato(datoPresente, texto, campo));
+      assert.deepEqual(v.items.map((i) => i.value), [datoPresente]);
+    }
+  });
+
+  it("no convierte una pregunta ni un tratamiento pasado en un dato vigente", () => {
+    assert.equal(validar("¿Tiene diabetes?", dato("Diabetes", "diabetes")).accepted, 0);
+    const v = validar("Antes tomaba losartán, ahora tomo metformina.",
+      dato("Losartán", "losartán", "medicamentos"),
+      dato("Antes tomaba losartán", "Antes tomaba losartán", "medicamentos", "historico"),
+      dato("Metformina", "metformina", "medicamentos"));
+    assert.deepEqual(v.items.map((i) => i.value), ["Antes tomaba losartán", "Metformina"]);
+    assert.equal(validar("Suspendí el losartán.", dato("Losartán", "losartán", "medicamentos")).accepted, 0);
+    assert.equal(validar("Tomo metformina antes de desayunar.", dato("Metformina", "metformina", "medicamentos")).accepted, 1);
+  });
+
+  it("una palabra o un prefijo en común no respaldan otro diagnóstico", () => {
+    const v = validar("Tengo diabetes.",
+      dato("Diabetes y asma", "diabetes"), dato("Diabetes con HTA", "Tengo diabetes"),
+      dato("Diabetes descompensada", "diabetes"), dato("Diabetes", "diabetes"));
+    assert.deepEqual(v.items.map((i) => i.value), ["Diabetes"]);
+  });
+
+  it("la pregunta sola no aporta dosis, unidades ni síntomas, incluso si se cita una respuesta irrelevante", () => {
+    const conPregunta = (pregunta: string, respuesta: string, valor: string, campo: string, cls = "actual") => {
+      const propuesta = dato(valor, respuesta, campo, cls);
+      propuesta.respaldos.unshift({ segmento: "p", cita: pregunta });
+      return validateFill({ propuestas: [propuesta] }, GENERIC_TEMPLATE, [seg("p", 1, pregunta), seg("r", 2, respuesta)], ROLES);
+    };
+    assert.equal(conPregunta("¿Toma metformina 850 mg?", "Tomo metformina.", "Metformina 850 mg", "medicamentos").accepted, 0);
+    assert.equal(conPregunta("¿Toma metformina 850 mg?", "Sí.", "Metformina 850 mg", "medicamentos").accepted, 0);
+    assert.equal(conPregunta("¿Toma losartán de cincuenta miligramos?", "Sí.", "Losartán de cincuenta miligramos", "medicamentos").accepted, 0);
+    assert.equal(conPregunta("¿Tiene asma?", "Vengo por el control.", "Asma", "morbidos").accepted, 0);
+    assert.equal(conPregunta("¿Tiene asma?", "No sé.", "Niega asma", "morbidos", "negado").accepted, 0);
+    assert.equal(conPregunta("¿Tiene asma?", "Sí.", "Asma", "morbidos").accepted, 1);
+    assert.equal(conPregunta("¿Antes tomaba metformina?", "Sí.", "Metformina", "medicamentos").accepted, 0);
+    assert.equal(conPregunta("¿Antes tomaba metformina?", "Sí.", "Metformina", "medicamentos", "historico").accepted, 1);
+    assert.equal(conPregunta("¿Es alérgica a algún medicamento?", "No, a ninguno que yo sepa.", "No es alérgica a medicamentos", "alergias", "negado").accepted, 1);
+  });
+
+  it("no inventa unidades ni intercambia dosis entre medicamentos", () => {
+    const texto = "Tomo metformina de 850 y losartán de 50 mg";
+    const v = validar(texto,
+      dato("Metformina 850 mg", texto, "medicamentos"),
+      dato("Metformina 50", texto, "medicamentos"),
+      dato("Metformina 850 g", "metformina de 850", "medicamentos"),
+      dato("Losartán 50 mg", "losartán de 50 mg", "medicamentos"),
+      dato("Metformina 850", "metformina de 850", "medicamentos"));
+    assert.deepEqual(v.items.map((i) => i.value), ["Losartán 50 mg", "Metformina 850"]);
+    assert.equal(validar("0,50 mg", dato("50 mg", "50 mg", "medicamentos")).accepted, 0);
+  });
+
+  it("no trunca una fracción aunque la cita omita el denominador", () => {
+    for (const dosis of ["1½", "1/2", "1 1/2", "1 ½", "1 / 2"]) {
+      const texto = "Losartán " + dosis + " comprimidos";
+      const v = validar(texto, dato("Losartán 1 comprimidos", texto, "medicamentos"),
+        dato("Losartán 1", "Losartán 1", "medicamentos"), dato(texto, texto, "medicamentos"));
+      assert.deepEqual(v.items.map((i) => i.value), [texto]);
+    }
+  });
+});
+
 describe("llenado con Claude: revisión obligatoria y contradicciones", () => {
   it("contradicción de dosis: ambas versiones con su respaldo, críticas y con revisión de dosis", () => {
     const v = run(
