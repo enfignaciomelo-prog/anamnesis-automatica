@@ -169,6 +169,12 @@ export async function verify(reason: string): Promise<SessionInfo | null> {
     }
     if (!res.ok) throw new Error(String(res.status));
     const s = (await res.json()) as SessionInfo;
+    if (ending) return null;
+    if (session && session.sessionMark !== s.sessionMark) {
+      // Otra pestaña inició una sesión distinta. Limpia esta vista sin revocar la nueva.
+      await endSession("otra_pestana", false);
+      return null;
+    }
     setSession(s);
     return s;
   } catch {
@@ -185,6 +191,7 @@ export async function verify(reason: string): Promise<SessionInfo | null> {
 export async function endSession(reason: string, broadcast: boolean, callServer = false) {
   if (ending) return;
   ending = true;
+  window.dispatchEvent(new Event("aa:fin-sesion"));
   gen++;
   controller.abort();
   controller = new AbortController();

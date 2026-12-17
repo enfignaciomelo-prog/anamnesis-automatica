@@ -3,15 +3,16 @@
  * Rayen, prototipo). Solo valores que el profesional revisó y confirmó al
  * finalizar; nunca transcripción, respaldos ni propuestas pendientes.
  */
-import { nextDailyCutoff } from "../../shared/cutoff";
 import type { InterviewSnapshot, TransferPayload } from "../../shared/types";
 import { finalValue } from "../extraction/merge";
 import { HttpError } from "../http";
 
-/** El traspaso vence a los 60 minutos o en el corte diario, lo que ocurra primero. */
+/** El traspaso nunca supera el vencimiento de la sesión al emitirlo. */
 export const TRANSFER_TTL_MS = 60 * 60_000;
 
-export function buildTransfer(s: InterviewSnapshot, professionalName: string, now: number): TransferPayload {
+export function buildTransfer(
+  s: InterviewSnapshot, professionalName: string, now: number, sessionMark: string, sessionDeadline: number,
+): TransferPayload {
   if (s.status !== "finalizada" || !s.finalizedAt)
     throw new HttpError(409, "no_finalizada", "Finaliza la revisión antes de enviarla a la ficha clínica.");
   const fields = s.template.sections.flatMap((sec) =>
@@ -30,6 +31,7 @@ export function buildTransfer(s: InterviewSnapshot, professionalName: string, no
     }),
   );
   return {
+    sessionMark,
     kind: "anamnesis-automatica/traspaso",
     version: 1,
     interviewId: s.id,
@@ -41,7 +43,7 @@ export function buildTransfer(s: InterviewSnapshot, professionalName: string, no
     professionalName,
     demo: s.demo,
     createdAt: new Date(now).toISOString(),
-    expiresAt: new Date(Math.min(now + TRANSFER_TTL_MS, nextDailyCutoff(now))).toISOString(),
+    expiresAt: new Date(Math.min(now + TRANSFER_TTL_MS, sessionDeadline)).toISOString(),
     fields,
   };
 }

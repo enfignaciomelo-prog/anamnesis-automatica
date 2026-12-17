@@ -8,6 +8,7 @@
  *   que se inició; el siguiente acceso válido pertenece al período siguiente.
  * - Bloqueo por inactividad configurable por profesional.
  */
+import { createHmac, randomBytes } from "node:crypto";
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { MAX_AUDIO_BYTES, type ConnectDeepgram } from "./transcription/deepgram";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -92,6 +93,11 @@ export function createApp(config: Config, deps: AppDeps = {}): App {
       });
   };
   const gate = deps.gate ?? new DemoAuth(ensureProfessional, now);
+  // La extensión puede comprobar que sigue siendo la misma sesión, incluso
+  // tras un nuevo ingreso del mismo profesional. Nunca se entrega la cookie.
+  const markKey = config.auth?.secret ?? randomBytes(32);
+  const sessionMark = (a: Authed) =>
+    createHmac("sha256", markKey).update("aa:traspaso:v1:").update(a.session.sessionId).digest("base64url");
   const service = new InterviewService(store, config, deps.connectDeepgram, {
     provider: deps.fillProvider,
     // El resultado solo se aplica si la sesión que lo pidió sigue vigente y antes de su corte diario.
@@ -247,6 +253,7 @@ export function createApp(config: Config, deps: AppDeps = {}): App {
 
   function sessionInfo(a: Authed): SessionInfo {
     return {
+      sessionMark: sessionMark(a),
       professional: { id: a.professional.id, name: a.session.user.name, email: a.session.user.email },
       demo: config.demo,
       authMode: gate.mode,
@@ -498,7 +505,11 @@ export function createApp(config: Config, deps: AppDeps = {}): App {
         }
         if (sub === "traspaso" && m === "GET") {
           // Conector Rayen (prototipo): solo anamnesis finalizadas, sin transcripción ni respaldos.
-          const out = buildTransfer(await service.read(p.id, id), p.name, now());
+          const snap = await service.read(p.id, id);
+          const deadline = Math.min(authed.cutoffAt, authed.idleUntil);
+          if (!(await gate.isActive(authed.session.sessionId)) || now() >= deadline)
+            throw new HttpError(401, "sin_sesion", "Inicia sesión para continuar.");
+          const out = buildTransfer(snap, p.name, now(), sessionMark(authed), deadline);
           logEvent("transfer_prepared", { fields: out.fields.filter((f) => !f.notReported).length });
           return sendJson(res, 200, out);
         }
