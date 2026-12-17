@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CLASSIFICATION_LABEL,
   REASON_LABEL,
@@ -14,7 +14,8 @@ import {
 import { api, ApiError, pauseInBackground } from "./api";
 import { DemoNotice, SaveIndicator, STATUS_TEXT } from "./App";
 import { Microphone } from "./microphone";
-import { onEnd, registerFlush } from "./session";
+import { onEnd } from "./session";
+import { FieldEditor, type RegisterEditor } from "./FieldEditor";
 import { type Connection, useInterview } from "./useInterview";
 
 type Tab = "entrevista" | "anamnesis" | "finalizar";
@@ -88,11 +89,28 @@ export function InterviewScreen({
       (e: ApiError) => setError(e.message),
     );
 
-  const fields = snap?.fields ?? {};
-  const pending = useMemo(
-    () => Object.values(fields).filter((f) => f.status === "requiere_revision").length,
-    [fields],
-  );
+  const [editors, setEditors] = useState(new Map<string, () => Promise<void>>());
+  const [exitFailed, setExitFailed] = useState(false);
+  useEffect(() => {
+    if (!editors.size) setExitFailed(false);
+  }, [editors]);
+  const register = useCallback<RegisterEditor>((fieldId, flush) => {
+    setEditors((prev) => new Map(prev).set(fieldId, flush));
+    return () => setEditors((prev) => {
+      const next = new Map(prev);
+      next.delete(fieldId);
+      return next;
+    });
+  }, []);
+  const exit = async () => {
+    const saves = await Promise.allSettled([...editors.values()].map((flush) => flush()));
+    if (saves.some((r) => r.status === "rejected")) {
+      setExitFailed(true);
+      setTab("anamnesis");
+      return;
+    }
+    onExit();
+  };
 
   if (!snap)
     return (
@@ -101,6 +119,17 @@ export function InterviewScreen({
       </main>
     );
 
+  const pending = snap.template.sections.flatMap((section) => section.fields.filter((field) =>
+    editors.has(field.id) || snap.fields[field.id].status === "requiere_revision",
+  ));
+  const jumpToField = (fieldId: string) => {
+    setTab("anamnesis");
+    requestAnimationFrame(() => {
+      const row = document.getElementById("field-" + fieldId);
+      (row?.querySelector("textarea") ?? row)?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "center" });
+    });
+  };
   const jumpTo = (segmentId: string) => {
     setHighlight(segmentId);
     setTab("entrevista");
@@ -172,7 +201,7 @@ export function InterviewScreen({
   return (
     <div className="interview">
       <header className="topbar">
-        <button className="link back" onClick={onExit}>
+        <button className="link back" onClick={() => void exit()}>
           Entrevistas
         </button>
         <div className="indicators" aria-live="polite">
@@ -188,6 +217,9 @@ export function InterviewScreen({
       {snap.status === "pausada" && snap.pauseReason && <PauseBanner reason={snap.pauseReason} />}
       {snap.status === "detenida" && snap.pauseReason === "audio_incompleto" && (
         <p className="banner warn" role="status">Revisa la transcripción. El servicio pudo dejar sin procesar el último audio enviado.</p>
+      )}
+      {exitFailed && (
+        <p className="error" role="alert">No se guardaron todas las ediciones. Revisa los campos pendientes antes de salir.</p>
       )}
       {error && (
         <p className="error" role="alert">
@@ -205,9 +237,9 @@ export function InterviewScreen({
             onClick={() => setTab(t)}
           >
             {t === "entrevista" ? "Entrevista" : t === "anamnesis" ? "Anamnesis" : "Finalizar"}
-            {t === "anamnesis" && pending > 0 && (
-              <span className="count" aria-label={`${pending} por revisar`}>
-                {pending}
+            {t === "anamnesis" && pending.length > 0 && (
+              <span className="count" aria-label={`${pending.length} por revisar`}>
+                {pending.length}
               </span>
             )}
           </button>
@@ -222,20 +254,21 @@ export function InterviewScreen({
         <section className="pane pane-anamnesis" aria-label="Borrador de anamnesis">
           <Draft
             snap={snap}
-            onDraft={(f, v) => api.saveDraft(id, f, v)}
+            apply={apply}
+            register={register}
             onEvidence={jumpTo}
-            onConfirm={(f, v) => run(api.confirm(id, f, v))}
-            onNotReported={(f) => run(api.notReported(id, f))}
             onFill={() => run(api.requestFill(id))}
           />
         </section>
         <section className="pane pane-finalizar" aria-label="Revisión y exportación">
           <Review
+            key={tab === "finalizar" ? snap.updatedAt : "fuera"}
             snap={snap}
             session={session}
             pending={pending}
-            onGoTo={() => setTab("anamnesis")}
-            onFinalize={(a) => run(api.finalize(id, a))}
+            editors={editors}
+            onGoTo={jumpToField}
+            onFinalize={(a) => run(api.finalize(id, a, snap.updatedAt))}
             onDelete={() => {
               if (window.confirm("¿Eliminar esta entrevista del servidor? No se puede deshacer."))
                 api.remove(id).then(onExit, (e: ApiError) => setError(e.message));
@@ -502,17 +535,15 @@ function StatusChip({ status }: { status: FieldState["status"] }) {
 
 function Draft({
   snap,
-  onDraft,
+  apply,
+  register,
   onEvidence,
-  onConfirm,
-  onNotReported,
   onFill,
 }: {
   snap: InterviewSnapshot;
-  onDraft: (fieldId: string, value: string) => Promise<unknown>;
+  apply: (snapshot: InterviewSnapshot) => void;
+  register: RegisterEditor;
   onEvidence: (segId: string) => void;
-  onConfirm: (fieldId: string, value: string | null) => void;
-  onNotReported: (fieldId: string) => void;
   onFill: () => void;
 }) {
   return (
@@ -535,10 +566,10 @@ function Draft({
               field={f}
               state={snap.fields[f.id]}
               locked={snap.status === "finalizada"}
-              onDraft={(v) => onDraft(f.id, v)}
+              interviewId={snap.id}
+              apply={apply}
+              register={register}
               onEvidence={onEvidence}
-              onConfirm={(v) => onConfirm(f.id, v)}
-              onNotReported={() => onNotReported(f.id)}
             />
           ))}
         </section>
@@ -656,117 +687,75 @@ function AiFillPanel({ snap, onFill }: { snap: InterviewSnapshot; onFill: () => 
 }
 
 function FieldRow({
-  field,
-  state,
-  locked,
-  onDraft,
-  onEvidence,
-  onConfirm,
-  onNotReported,
+  interviewId, field, state, locked, apply, register, onEvidence,
 }: {
+  interviewId: string;
   field: TemplateField;
   state: FieldState;
   locked: boolean;
-  onDraft: (value: string) => Promise<unknown>;
+  apply: (snapshot: InterviewSnapshot) => void;
+  register: RegisterEditor;
   onEvidence: (segId: string) => void;
-  onConfirm: (value: string | null) => void;
-  onNotReported: () => void;
 }) {
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const shown = state.professionalValue ?? state.proposedValue ?? "No referido";
-  const [text, setText] = useState(shown);
-  const [draftState, setDraftState] = useState<"" | "guardando" | "guardado" | "error">("");
-  const pending = useRef<string | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // Autoguardado del texto en edición: «Guardado» solo con respuesta del servidor.
-  const flush = async () => {
-    if (timer.current) clearTimeout(timer.current);
-    const v = pending.current;
-    if (v === null) return;
-    pending.current = null;
-    setDraftState("guardando");
+  const startEdit = () => {
+    setError("");
+    setEditing(state.draftValue ?? (shown === "No referido" ? "" : shown));
+  };
+  const act = async (request: Promise<InterviewSnapshot>) => {
+    setBusy(true);
+    setError("");
     try {
-      await onDraft(v);
-      setDraftState("guardado");
+      apply(await request);
     } catch (e) {
-      pending.current = pending.current ?? v;
-      setDraftState("error");
-      throw e;
+      setError((e as Error).message);
+      if (e instanceof ApiError && e.status === 409) await api.interview(interviewId).then(apply, () => undefined);
+    } finally {
+      setBusy(false);
     }
   };
-  useEffect(() => {
-    if (!editing) return;
-    const un = registerFlush(flush);
-    return () => {
-      un();
-      void flush().catch(() => undefined);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editing]);
-  const changeText = (v: string) => {
-    setText(v);
-    pending.current = v;
-    setDraftState("");
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => void flush().catch(() => undefined), 1200);
-  };
-  const startEdit = () => {
-    setText(state.draftValue ?? (shown === "No referido" ? "" : shown));
-    setEditing(true);
+  const confirm = (value: string | null) => act(api.confirm(interviewId, field.id, value, state.editVersion, state.proposalVersion));
+  const discard = () => {
+    if (state.draftValue === null || !window.confirm("¿Descartar solo la edición pendiente de este campo? Se conservará el valor anterior.")) return;
+    void act(api.discardDraft(interviewId, field.id, state.draftValue, state.editVersion));
   };
   const newItems = state.items.filter((i) => state.newItemIds.includes(i.id));
   const oldItems = state.items.filter((i) => !state.newItemIds.includes(i.id));
 
+  const status = editing !== null ? "requiere_revision" : state.status;
+  const canDecide = !locked && editing === null && state.draftValue === null;
   return (
-    <article className={`field st-${state.status}`} id={`field-${field.id}`}>
+    <article className={`field st-${status}`} id={`field-${field.id}`} tabIndex={-1} aria-labelledby={`label-${field.id}`}>
       <header className="field-head">
-        <h3>{field.label}</h3>
-        <StatusChip status={state.status} />
+        <h3 id={`label-${field.id}`}>{field.label}</h3>
+        <StatusChip status={status} />
       </header>
       {field.hint && <p className="muted small">{field.hint}</p>}
-
-      {editing ? (
-        <div className="edit">
-          <label className="sr-only" htmlFor={`t-${field.id}`}>
-            Texto para {field.label}
-          </label>
-          <textarea id={`t-${field.id}`} value={text} rows={4} onChange={(e) => changeText(e.target.value)} />
-          <p className={`draft-state ds-${draftState}`} aria-live="polite">
-            {draftState === "guardando"
-              ? "Guardando borrador…"
-              : draftState === "guardado"
-                ? "Borrador guardado en el servidor (aún sin confirmar)"
-                : draftState === "error"
-                  ? "Error al guardar el borrador: lo que no llegó al servidor puede perderse."
-                  : ""}
-          </p>
-          <div className="actions">
-            <button className="btn small" onClick={() => setEditing(false)}>
-              Cancelar
-            </button>
-            <button
-              className="btn small primary"
-              onClick={() => {
-                if (timer.current) clearTimeout(timer.current);
-                pending.current = null;
-                onConfirm(text);
-                setEditing(false);
-              }}
-            >
-              Guardar y confirmar
-            </button>
-          </div>
-        </div>
+      {error && <p className="error small" role="alert">{error}</p>}
+      {editing !== null ? (
+        <FieldEditor interviewId={interviewId} field={field} initial={editing} state={state} register={register}
+          apply={apply} locked={locked} close={() => setEditing(null)} />
       ) : (
-        <p className={`value ${shown === "No referido" ? "muted" : ""}`}>
-          {shown}
-          {state.editedByProfessional && <span className="tag">Editado por ti</span>}
-        </p>
-      )}
-
-      {!editing && state.draftValue !== null && (
-        <p className="draft-state">Tienes un borrador sin confirmar guardado en el servidor. Toca Editar para continuarlo.</p>
+        <>
+          {state.draftValue !== null && <span className="muted small">Valor anterior</span>}
+          <p className={`value ${shown === "No referido" ? "muted" : ""}`}>
+            {shown}
+            {state.editedByProfessional && <span className="tag">Editado por ti</span>}
+          </p>
+          {!locked && state.draftValue !== null && (
+            <div className="saved-edit">
+              <strong>Tu borrador pendiente</strong>
+              <p className="value">{state.draftValue.trim() || "Sin texto"}</p>
+              <div className="actions">
+                <button className="btn small primary" disabled={busy} onClick={startEdit}>Continuar edición</button>
+                <button className="btn small" disabled={busy} onClick={discard}>Descartar borrador</button>
+              </div>
+            </div>
+          )}
+        </>
       )}
       {state.reasons.length > 0 && (
         <ul className="reasons">
@@ -784,52 +773,37 @@ function FieldRow({
             Información nueva después de tu confirmación. Tu texto no se cambió.
           </p>
           <Items items={newItems} onEvidence={onEvidence} />
-          {!locked && (
+          {canDecide && (
             <div className="actions">
-              <button className="btn small" onClick={() => onConfirm(state.professionalValue)}>
+              <button className="btn small" disabled={busy} onClick={() => confirm(state.professionalValue)}>
                 Mantener mi texto
               </button>
-              <button
-                className="btn small primary"
-                onClick={() =>
-                  onConfirm([state.professionalValue, ...newItems.map((i) => i.value)].filter(Boolean).join("; "))
-                }
-              >
-                Agregar al texto
+              <button className="btn small primary" disabled={busy} onClick={() => {
+                const prior = state.professionalValue === "No referido" ? null : state.professionalValue;
+                setEditing([prior, ...newItems.map((i) => i.value)].filter(Boolean).join("; "));
+              }}>
+                Revisar texto combinado
               </button>
             </div>
           )}
         </div>
       )}
-
-      {!locked && !editing && newItems.length === 0 && !field.manualOnly && (
+      {canDecide && (
         <div className="actions">
-          {state.status !== "confirmado" && state.proposedValue && (
-            <button className="btn small primary" onClick={() => onConfirm(null)}>
-              Confirmar
+          {newItems.length === 0 && state.status !== "confirmado" && (state.proposedValue || state.professionalValue) && (
+            <button className="btn small primary" disabled={busy} onClick={() => confirm(null)}>
+              {state.reasons.includes("cambio_hablante") ? "Volver a confirmar" : "Confirmar"}
             </button>
           )}
-          <button
-            className="btn small"
-            onClick={startEdit}
-          >
-            Editar
+          <button className="btn small" disabled={busy} onClick={startEdit}>
+            {field.manualOnly && !state.professionalValue ? "Escribir" : "Editar"}
           </button>
-          {state.status !== "no_referido" && shown !== "No referido" && (
-            <button className="btn small quiet" onClick={onNotReported}>
+          {shown !== "No referido" && (
+            <button className="btn small quiet" disabled={busy}
+              onClick={() => act(api.notReported(interviewId, field.id, state.editVersion, state.proposalVersion))}>
               Marcar No referido
             </button>
           )}
-        </div>
-      )}
-      {!locked && !editing && field.manualOnly && (
-        <div className="actions">
-          <button
-            className="btn small"
-            onClick={startEdit}
-          >
-            Escribir
-          </button>
         </div>
       )}
     </article>
@@ -870,21 +844,25 @@ function Review({
   snap,
   session,
   pending,
+  editors,
   onGoTo,
   onFinalize,
   onDelete,
 }: {
   snap: InterviewSnapshot;
   session: SessionInfo;
-  pending: number;
-  onGoTo: () => void;
+  pending: TemplateField[];
+  editors: ReadonlyMap<string, () => Promise<void>>;
+  onGoTo: (fieldId: string) => void;
   onFinalize: (attested: boolean) => void;
   onDelete: () => void;
 }) {
   const [attested, setAttested] = useState(false);
   const [evidence, setEvidence] = useState(false);
+  const blocked = pending.length > 0 || snap.status !== "detenida" || snap.ai?.status === "pendiente";
   const counts = Object.values(snap.fields).reduce<Record<string, number>>((acc, f) => {
-    acc[f.status] = (acc[f.status] ?? 0) + 1;
+    const status = editors.has(f.fieldId) ? "requiere_revision" : f.status;
+    acc[status] = (acc[status] ?? 0) + 1;
     return acc;
   }, {});
   const exp = (format: string) =>
@@ -947,21 +925,38 @@ function Review({
           {snap.status !== "detenida" && (
             <p className="banner">Detén la escucha para poder finalizar.</p>
           )}
-          {pending > 0 && (
-            <p className="banner warn">
-              Quedan {pending} campos que requieren revisión.{" "}
-              <button className="link" onClick={onGoTo}>
-                Ir a revisarlos
-              </button>
-            </p>
+          {snap.ai?.status === "pendiente" && (
+            <p className="banner" role="status">Claude sigue revisando la transcripción. Espera el resultado antes de finalizar.</p>
+          )}
+          {pending.length > 0 && (
+            <section className="pending-review" aria-labelledby="review-title">
+              <h2 id="review-title">Campos que requieren revisión ({pending.length})</h2>
+              <ul>
+                {pending.map((field) => {
+                  const f = snap.fields[field.id];
+                  const reason = editors.has(field.id) ? "Edición abierta" :
+                    f.draftValue !== null ? "Borrador sin confirmar" :
+                    f.reasons.includes("contradiccion") ? "Hay versiones distintas en la entrevista" :
+                    REASON_LABEL[f.reasons[0]];
+                  return (
+                    <li key={field.id}>
+                      <button type="button" onClick={() => onGoTo(field.id)}>
+                        <span><strong>{field.label}</strong><small>{reason}</small></span>
+                        <span aria-hidden="true">›</span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
           )}
           <label className="check">
-            <input type="checkbox" checked={attested} onChange={(e) => setAttested(e.target.checked)} />
+            <input type="checkbox" disabled={blocked} checked={attested && !blocked} onChange={(e) => setAttested(e.target.checked)} />
             Revisé el borrador completo. Lo propuesto que no modifiqué queda confirmado tal como está.
           </label>
           <button
             className="btn primary wide"
-            disabled={!attested || pending > 0 || snap.status !== "detenida"}
+            disabled={!attested || blocked}
             onClick={() => onFinalize(attested)}
           >
             Finalizar anamnesis
